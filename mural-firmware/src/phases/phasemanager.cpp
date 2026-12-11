@@ -94,7 +94,7 @@ void PhaseManager::respondWithState(AsyncWebServerRequest *request) {
     root["homeY"] = homePosition.y;
     root["freeKb"] = cachedFreeKb;
     root["wifiFirmwareUpdate"] = true;
-    root["controlApi"] = 6;
+    root["controlApi"] = 7;
 
     root.printTo(*response);
     request->send(response);

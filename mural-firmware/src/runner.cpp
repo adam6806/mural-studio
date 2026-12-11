@@ -34,6 +34,16 @@ Runner::PrintStatus Runner::printStatus() {
     return result;
 }
 
+bool Runner::requestStop(const char* job) {
+    portENTER_CRITICAL(&statusLock);
+    const bool matches = *job && strcmp(job, published.job) == 0;
+    const bool active = matches && running.load() && !published.complete && !published.stopped;
+    if (active) stopRequested.store(true);
+    const bool accepted = active || (matches && published.stopped);
+    portEXIT_CRITICAL(&statusLock);
+    return accepted;
+}
+
 void Runner::publish(Movement::Point point, bool final) {
     const double traveled = Movement::distanceBetweenPoints(startPosition, point);
     const double planned = Movement::distanceBetweenPoints(startPosition, targetPosition);
@@ -78,17 +88,16 @@ void Runner::initTaskProvider() {
     progress = -1; // so 0% appears right away
     startPosition = movement->getCoordinates();
     targetPosition = startPosition;
-    sequenceIx = 0;
-
-    auto homeCoordinates = movement->getHomeCoordinates();
-    finishingSequence[0] = new InterpolatingMovementTask(movement, homeCoordinates, speed);
+    returningHome = false;
 }
 
-bool Runner::start(int speed, const char* job) {
+bool Runner::start(int speed, const char* job, TravelSettings travel) {
     if (running.exchange(true)) return false;
     this->speed = speed;
+    this->travel = travel;
     // The drawing loop runs on another core. Publish the task before allowing it to run.
     current = {};
+    stopRequested.store(false);
     completionFlag = 0;
     strlcpy(current.job, job, sizeof(current.job));
     try {
@@ -133,18 +142,17 @@ Task *Runner::getNextTask()
             targetPosition = Movement::Point(x, y);
             ++current.move;
             current.fraction = 0;
-            return new InterpolatingMovementTask(movement, targetPosition, speed);
+            return new InterpolatingMovementTask(movement, targetPosition, speed, current.penDown ? TravelSettings{} : travel);
         }
     }
     else
     {
-        if (sequenceIx < (end(finishingSequence) - begin(finishingSequence))) {
-            auto currentIx = sequenceIx;
-            sequenceIx = sequenceIx + 1;
+        if (!returningHome) {
+            returningHome = true;
             targetPosition = movement->getHomeCoordinates();
             ++current.move;
             current.fraction = 0;
-            return finishingSequence[currentIx];
+            return new InterpolatingMovementTask(movement, targetPosition, speed, current.penDown ? TravelSettings{} : travel);
         } else {
             openedFile.close();
             publish(startPosition, true);
@@ -158,11 +166,27 @@ Task *Runner::getNextTask()
     }
 }
 
-void Runner::run()
+bool Runner::run()
 {
     if (!started.load())
     {
-        return;
+        return false;
+    }
+    if (stopRequested.load()) {
+        movement->haltPrintMotion();
+        const auto reached = currentTask->name() == InterpolatingMovementTask::NAME
+            ? static_cast<InterpolatingMovementTask*>(currentTask)->reachedPoint() : startPosition;
+        delete currentTask;
+        currentTask = nullptr;
+        openedFile.close();
+        pen->slowUp();
+        current.penDown = false;
+        current.stopped = true;
+        publish(reached);
+        display->showDrawingStopped();
+        started.store(false);
+        running.store(false);
+        return true;
     }
 
     if (currentTask->isDone())
@@ -197,6 +221,7 @@ void Runner::run()
     } else if (millis() - lastUpdate >= 100 && currentTask->name() == InterpolatingMovementTask::NAME) {
         publish(static_cast<InterpolatingMovementTask*>(currentTask)->reachedPoint());
     }
+    return false;
 }
 
 void Runner::dryRun() {

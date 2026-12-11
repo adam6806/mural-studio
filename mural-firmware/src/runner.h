@@ -5,6 +5,7 @@
 #include "pen.h"
 #include "display.h"
 #include "SD.h"
+#include "travel_profile.h"
 #include <atomic>
 class Runner {
     public:
@@ -17,6 +18,7 @@ class Runner {
         double percent = 0;
         bool penDown = false;
         bool complete = false;
+        bool stopped = false;
     };
     private:
     Movement *movement;
@@ -27,6 +29,7 @@ class Runner {
     Task* currentTask;
     std::atomic<bool> running{false};
     std::atomic<bool> started{false};
+    std::atomic<bool> stopRequested{false};
     portMUX_TYPE statusLock = portMUX_INITIALIZER_UNLOCKED;
     PrintStatus published;
     PrintStatus current;
@@ -39,12 +42,13 @@ class Runner {
     Movement::Point targetPosition;
     int progress;
     int speed;
-    Task *finishingSequence[1];
-    int sequenceIx = 0;
+    TravelSettings travel;
+    bool returningHome = false;
     public:
     Runner(Movement *movement, Pen *pen, Display *display);
-    bool start(int speed, const char* job);
-    void run();
+    bool start(int speed, const char* job, TravelSettings travel);
+    bool run();
+    bool requestStop(const char* job);
     bool isRunning() const { return running.load(); }
     PrintStatus printStatus();
     void dryRun();

@@ -16,6 +16,7 @@ class Display {
     void showConnected(String ipAddress);
     void showCalibration(double x, double y);
     void showDrawing(int progress);
+    void showDrawingStopped();
     void showNoCard();
     void showFormatCountdown(int secondsLeft);
     void showFormatting();

@@ -61,7 +61,7 @@ void handleUpload(AsyncWebServerRequest *request, String filename, size_t index,
 
 void handleGetState(AsyncWebServerRequest *request) {
     if (runner->isRunning()) {
-        request->send(200, "application/json", "{\"phase\":\"Drawing\",\"controlApi\":6}");
+        request->send(200, "application/json", "{\"phase\":\"Drawing\",\"controlApi\":7}");
         return;
     }
     phaseManager->respondWithState(request);
@@ -69,12 +69,20 @@ void handleGetState(AsyncWebServerRequest *request) {
 
 void handlePrintProgress(AsyncWebServerRequest *request) {
     const auto status = runner->printStatus();
-    const char* phase = status.complete ? "complete" : runner->isRunning() ? "drawing" : "idle";
+    const char* phase = status.complete ? "complete" : status.stopped ? "stopped" : runner->isRunning() ? "drawing" : "idle";
     char json[300];
-    snprintf(json, sizeof(json), "{\"state\":\"%s\",\"job\":\"%s\",\"move\":%d,\"fraction\":%.4f,\"x\":%.2f,\"y\":%.2f,\"percent\":%.2f,\"penDown\":%s,\"networkCore\":%d,\"motorCore\":%d}",
+    snprintf(json, sizeof(json), "{\"state\":\"%s\",\"job\":\"%s\",\"move\":%d,\"fraction\":%.4f,\"x\":%.2f,\"y\":%.2f,\"percent\":%.2f,\"penDown\":%s,\"networkCore\":%d,\"motorCore\":%d,\"canStop\":true}",
         phase, status.job, status.move, status.fraction, status.x, status.y, status.percent,
         status.penDown ? "true" : "false", xPortGetCoreID(), ARDUINO_RUNNING_CORE);
     request->send(200, "application/json", json);
+}
+
+void handleStopPrint(AsyncWebServerRequest* request) {
+    if (!request->hasParam("job", true) || !runner->requestStop(request->getParam("job", true)->value().c_str())) {
+        request->send(409, "text/plain", "This drawing is no longer active");
+        return;
+    }
+    request->send(202, "application/json", "{\"accepted\":true}");
 }
 
 const char *HOTSPOT_SSID = "Mural";
@@ -169,7 +177,8 @@ void setup()
 
     server.addMiddleware([](AsyncWebServerRequest* request, ArMiddlewareNext next) {
         const bool status = request->method() == HTTP_GET && (request->url() == "/getState" || request->url() == "/printProgress");
-        if (runner->isRunning() && !status) request->send(409, "text/plain", "Drawing in progress");
+        const bool stop = request->method() == HTTP_POST && request->url() == "/stopPrint";
+        if (runner->isRunning() && !status && !stop) request->send(409, "text/plain", "Drawing in progress");
         else next();
     });
     server.serveStatic("/", LittleFS, "/www/").setDefaultFile("index.html").setCacheControl("no-cache");
@@ -217,6 +226,7 @@ void setup()
               { handleGetState(request); });
 
     server.on("/printProgress", HTTP_GET, handlePrintProgress);
+    server.on("/stopPrint", HTTP_POST, handleStopPrint);
 
     server.on(
         "/uploadCommands", HTTP_POST,
@@ -272,8 +282,8 @@ void setup()
 void loop()
 {
     if (runner->isRunning()) {
-        movement->runSteppers();
-        runner->run();
+        if (runner->run()) phaseManager->reset();
+        else movement->runSteppers();
         return;
     }
     if (!movement->isMoving() && !manualControl->active() && strcmp(phaseManager->getCurrentPhase()->getName(), "SetTopDistance") == 0) {

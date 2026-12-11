@@ -40,7 +40,16 @@ test('preview distance counts clipped ink and the time estimate includes pen-up 
   const penSeconds = 2 * (20 / 90 + 0.2);
   assert.ok(Math.abs(estimateRunSeconds(measures, 650, diameter) - expectedMotorSeconds - penSeconds) < 1e-8);
   assert.ok(Math.abs(estimateRunSeconds(measures, 1300, diameter) - expectedMotorSeconds / 2 - penSeconds) < 1e-8);
-  assert.deepEqual(drawingMeasures([], wall), { drawMm: 0, travelMm: 0, motorMm: 0, penTransitions: 0 });
+  assert.deepEqual(drawingMeasures([], wall), { drawMm: 0, travelMm: 0, motorMm: 0, travelLegs: [], penTransitions: 0 });
+});
+
+test('the estimate ramps short travel and cruises on longer pen-up moves', () => {
+  const settings = { enabled: true, speed: 20, acceleration: 10 };
+  const short = { motorMm: 10, penTransitions: 0, travelLegs: [{ length: 10, motorMm: 10 }] };
+  const long = { motorMm: 100, penTransitions: 0, travelLegs: [{ length: 100, motorMm: 100 }] };
+  assert.ok(Math.abs(estimateRunSeconds(short, 650, 10.15, settings) - 2) < 1e-8);
+  assert.ok(Math.abs(estimateRunSeconds(long, 650, 10.15, settings) - 7) < 1e-8);
+  assert.ok(estimateRunSeconds(long, 650, 10.15, { ...settings, enabled: false }) > 7);
 });
 
 test('stroke routing can reverse a path and avoids the old round trip', () => {
@@ -90,6 +99,43 @@ async function listen(t, service) {
   t.after(() => new Promise(resolve => service.close(resolve)));
   return `127.0.0.1:${service.address().port}`;
 }
+
+test('accelerated travel is passed at print start and Stop targets only the active job', async t => {
+  let activeJob;
+  let status = 'idle';
+  const requests = [];
+  const host = await listen(t, createServer(async (request, response) => {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const fields = new URLSearchParams(Buffer.concat(chunks).toString());
+    requests.push([request.url, Object.fromEntries(fields)]);
+    if (request.url === '/getState') response.end(JSON.stringify({ phase: 'BeginDrawing', controlApi: 7 }));
+    else if (request.url === '/run') {
+      activeJob = fields.get('job');
+      status = 'drawing';
+      response.end('OK');
+    } else if (request.url === '/stopPrint' && fields.get('job') === activeJob) {
+      status = 'stopped';
+      response.writeHead(202).end(JSON.stringify({ accepted: true }));
+    } else if (request.url === '/printProgress') response.end(JSON.stringify({ job: activeJob, state: status, canStop: true }));
+    else response.writeHead(409).end('This drawing is no longer active');
+  }));
+  const local = await listen(t, server());
+  const api = (action, body) => fetch(`http://${local}/api/bot`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ host, action, ...body }),
+  });
+  const job = '56b9d366-511e-45c1-aff8-a1c353dec62e';
+  const travel = { enabled: true, speed: 22, acceleration: 25 };
+  assert.equal((await api('start', { job, speed: 650, travel: { ...travel, speed: 300 } })).status, 400);
+  assert.equal(requests.length, 0);
+  assert.equal((await api('start', { job, speed: 650, travel })).status, 200);
+  assert.deepEqual(requests.at(-1), ['/run', { job, speed: '650', travelSpeed: '22', travelAcceleration: '25' }]);
+  assert.equal((await (await api('print-progress')).json()).state, 'drawing');
+  assert.equal((await api('stop-print', { job: '56b9d366-511e-45c1-aff8-a1c353dec62f' })).status, 400);
+  assert.equal(status, 'drawing');
+  assert.deepEqual(await (await api('stop-print', { job })).json(), { accepted: true });
+  assert.equal((await (await api('print-progress')).json()).state, 'stopped');
+});
 
 test('the local app uploads a complete job and coordinates print phases over HTTP', async t => {
   let phase = 'SetTopDistance';

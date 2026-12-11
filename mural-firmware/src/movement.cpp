@@ -228,6 +228,14 @@ void Movement::runSteppers()
     }
 };
 
+void Movement::haltPrintMotion() {
+    // Leave both drivers powered so the carriage stays supported by the belts.
+    leftMotor->setCurrentPosition(leftMotor->currentPosition());
+    rightMotor->setCurrentPosition(rightMotor->currentPosition());
+    moving = false;
+    invalidatePosition();
+}
+
 inline void Movement::getLeftTangentPoint(const double frameX, const double frameY, const double gamma, double& x_PL, double& y_PL) const {
     // Input frameX and frameY are the coordinates of the pen center.
     const double s_L = d_t / 2.0;   // Distance of left and right tangent point from point Q. [mm]
@@ -430,7 +438,7 @@ Movement::Lengths Movement::getBeltLengths(const double x, const double y) {
     return {static_cast<int>(leftLegSteps), static_cast<int>(rightLegSteps)};
 }
 
-float Movement::beginLinearTravel(double x, double y, int speed)
+float Movement::beginLinearTravel(double x, double y, int speed, float minimumDuration)
 {
     if (topDistance == -1 || !homed) {
         Serial.println("Not ready");
@@ -449,7 +457,7 @@ float Movement::beginLinearTravel(double x, double y, int speed)
         throw std::invalid_argument("Invalid y");
     }
 
-    return beginPlannedTravel(planTravel(Point(x, y)), speed);
+    return beginPlannedTravel(planTravel(Point(x, y)), speed, minimumDuration);
 }
 
 Movement::PlannedTravel Movement::planTravel(Point target) {
@@ -494,7 +502,7 @@ Movement::Point Movement::endJog(Point origin, const PlannedTravel& plan, long l
     return Point(X, Y);
 }
 
-float Movement::beginPlannedTravel(const PlannedTravel& plan, int speed) {
+float Movement::beginPlannedTravel(const PlannedTravel& plan, int speed, float minimumDuration) {
     const auto leftLegSteps = plan.left;
     const auto rightLegSteps = plan.right;
 
@@ -504,19 +512,12 @@ float Movement::beginPlannedTravel(const PlannedTravel& plan, int speed) {
     Y = plan.target.y;
     if (deltaLeft == 0 && deltaRight == 0) return 0;
 
-    float leftSpeed, rightSpeed, moveTime;
-    if (deltaLeft >= deltaRight)
-    {
-        leftSpeed = speed;
-        moveTime = deltaLeft / leftSpeed;
-        rightSpeed = deltaRight / moveTime;
-    }
-    else
-    {
-        rightSpeed = speed;
-        moveTime = deltaRight / rightSpeed;
-        leftSpeed = deltaLeft / moveTime;
-    }
+    const int maxSteps = max(deltaLeft, deltaRight);
+    const float baseTime = maxSteps / static_cast<float>(speed);
+    const float moveTime = max(baseTime, minimumDuration);
+    const float dominantSpeed = moveTime == baseTime ? speed : maxSteps / moveTime;
+    const float leftSpeed = deltaLeft == maxSteps ? dominantSpeed : deltaLeft / moveTime;
+    const float rightSpeed = deltaRight == maxSteps ? dominantSpeed : deltaRight / moveTime;
 
     //Serial.printf("Begin movement: X(%s) Y(%s) UnsafeX(%s) UnsafeY(%s) leftLeg(%s) rightLeg(%s) deltaLeft(%s) deltaRight(%s) leftSpeed(%s) rightSpeed(%s) \n", String(x), String(y), String(unsafeX), String(unsafeY), String(leftLeg), String(rightLeg), String(deltaLeft), String(deltaRight), String(leftSpeed), String(rightSpeed));
     moveAtSpeed(leftMotor, leftLegSteps, leftSpeed);

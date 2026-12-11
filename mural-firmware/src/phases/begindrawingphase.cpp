@@ -1,4 +1,15 @@
 #include "begindrawingphase.h"
+
+namespace {
+double travelParameter(AsyncWebServerRequest* request, const char* name) {
+    if (!request->hasParam(name, true)) return 0;
+    const auto input = request->getParam(name, true)->value();
+    char* end = nullptr;
+    const char* start = input.c_str();
+    const double value = strtod(start, &end);
+    return start != end && *end == '\0' ? value : 0;
+}
+}
 BeginDrawingPhase::BeginDrawingPhase(PhaseManager* manager, Runner* runner) {
     this->manager = manager;
     this->runner = runner;
@@ -18,7 +29,16 @@ void BeginDrawingPhase::run(AsyncWebServerRequest *request) {
             return;
         }
     }
-    if (!runner->start(speed, job.c_str())) {
+    TravelSettings travel;
+    if (request->hasParam("travelSpeed", true) || request->hasParam("travelAcceleration", true)) {
+        travel.speed = travelParameter(request, "travelSpeed");
+        travel.acceleration = travelParameter(request, "travelAcceleration");
+        if (!travel.enabled()) {
+            request->send(400, "text/plain", "Invalid travel speed or acceleration");
+            return;
+        }
+    }
+    if (!runner->start(speed, job.c_str(), travel)) {
         request->send(409, "text/plain", "The drawing could not start");
         return;
     }

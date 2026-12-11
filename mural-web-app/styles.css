@@ -63,6 +63,10 @@ h1, h2, p { margin: 0; }
 .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(235px, 1fr)); gap: 18px; }
 .card { display: block; text-decoration: none; padding: 0; text-align: left; background: var(--white); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
 .card:hover { border-color: #7f9c8d; }
+.card-content, button.card-content { display: block; width: 100%; padding: 0; border: 0; border-radius: 0; background: transparent; text-align: left; text-decoration: none; }
+.card-content:focus-visible { outline-offset: -3px; }
+.card-actions { display: flex; justify-content: flex-end; padding: 0 9px 8px; }
+button.danger { color: #8c2626; border-color: #c87d7d; background: #fff1ee; }
 .card-visual { display: grid; place-items: center; height: 148px; background: #e7eee4; overflow: hidden; border-bottom: 1px solid var(--line); }
 .card-visual svg { display: block; width: 100%; height: 100%; padding: 14px; }
 .project-visual { height: auto; aspect-ratio: 4 / 3; }

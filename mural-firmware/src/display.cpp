@@ -82,6 +82,11 @@ void Display::showFormatting() {
     drawLines(lines, 2);
 }
 
+void Display::showDrawingStopped() {
+    String lines[] = {"Drawing stopped"};
+    drawLines(lines, 1);
+}
+
 void Display::showDrawing(int progress) {
    display->clearDisplay();
 

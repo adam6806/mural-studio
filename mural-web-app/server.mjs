@@ -4,9 +4,13 @@ import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { opening } from './drawing.mjs';
+import { opening, TRAVEL_LIMITS, TRAVEL_CONTROL_API } from './drawing.mjs';
 
 const directory = new URL('./', import.meta.url);
+const configuredBotAddress = (await readFile(new URL('.mural-bot-address', directory), 'utf8').catch(error => {
+  if (error.code === 'ENOENT') return '';
+  throw error;
+})).trim();
 const staticFiles = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
   ['/styles.css', ['styles.css', 'text/css; charset=utf-8']],
@@ -20,6 +24,7 @@ const staticFiles = new Map([
 ]);
 
 const vertices = /^-?\d{1,8}\.\d -?\d{1,8}\.\d$/;
+const jobIdentifier = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const loneMotorCommands = new Set(['l-ret', 'l-ext', 'r-ret', 'r-ext']);
 const verifiedAddresses = new Map();
 
@@ -30,7 +35,8 @@ function isLocal(address) {
 }
 
 async function connection(host) {
-  const input = String(host || 'mural.local').trim();
+  const requested = String(host || 'mural.local').trim();
+  const input = requested.toLowerCase() === 'mural.local' && configuredBotAddress ? configuredBotAddress : requested;
   if (!/^[\w.-]+(?::[1-9]\d{0,4})?$/.test(input)) throw new Error('Enter a local hostname or IP address.');
   const [name, port] = input.split(':');
   if (port && Number(port) > 65535) throw new Error('Enter a valid network port.');
@@ -347,6 +353,12 @@ export function server() {
       if (data.action === 'print-progress') return send(200, JSON.stringify(await printProgress(data.host)));
       const bot = await connection(data.host);
       if (data.action === 'state') return send(200, JSON.stringify(await state(bot)));
+      if (data.action === 'stop-print') {
+        if (typeof data.job !== 'string' || !jobIdentifier.test(data.job)) throw new Error('Select an active drawing to stop.');
+        const result = await bot('/stopPrint', { job: data.job }, null, 3000);
+        lastProgress = undefined;
+        return send(200, JSON.stringify(result));
+      }
       if (data.action === 'manual-state') return send(200, JSON.stringify(await bot('/control/state')));
       if (['jog-start', 'jog-hold', 'jog-stop'].includes(data.action)) {
         if (data.action === 'jog-start' && (activeWrite || manual.active)) {
@@ -413,7 +425,15 @@ export function server() {
         case 'pen-ready': result = await bot('/setPenDistance', { angle: number(data.angle, 0, 180, 'pen angle') }); break;
         case 'start': {
           const fields = { speed: number(data.speed, 300, 2000, 'drawing speed') };
-          if (typeof data.job === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(data.job)) fields.job = data.job;
+          if (typeof data.job === 'string' && jobIdentifier.test(data.job)) fields.job = data.job;
+          if (data.travel?.enabled) {
+            const { speed, acceleration } = TRAVEL_LIMITS;
+            fields.travelSpeed = number(data.travel.speed, speed.min, speed.max, 'top travel speed');
+            fields.travelAcceleration = number(data.travel.acceleration, acceleration.min, acceleration.max, 'travel acceleration');
+            if (bot.controlApi < TRAVEL_CONTROL_API && !((await state(bot)).controlApi >= TRAVEL_CONTROL_API)) {
+              throw new Error('This firmware uses drawing speed for pen-up travel.');
+            }
+          }
           result = await bot('/run', fields);
           lastProgress = undefined;
           break;

@@ -1,7 +1,7 @@
 import * as records from './storage.mjs';
-import { opening, frame, pathPreview, moveArtwork, estimateRunSeconds, drawingHome, travelMoves, printTimeline, zoomView, drawingView } from './drawing.mjs';
+import { opening, frame, pathPreview, moveArtwork, estimateRunSeconds, drawingHome, travelMoves, printTimeline, zoomView, drawingView, DEFAULT_TRAVEL, TRAVEL_LIMITS } from './drawing.mjs';
 import { readArtworkFile, artworkUrl, generate, generationSettings, generationOptions } from './artwork.mjs';
-import { modal, closeModal, canOpenPrint, botPulleyDiameter, initializeBot, printProject, showBotControls, showStorage, printProgress } from './printer.mjs';
+import { modal, closeModal, canOpenPrint, botPulleyDiameter, initializeBot, printProject, showBotControls, showStorage, printProgress, stopPrint } from './printer.mjs';
 
 const main = document.querySelector('#main');
 const byId = id => document.getElementById(id);
@@ -101,6 +101,40 @@ function projectGraphic(item) {
   return graph;
 }
 
+function removableCard(content, store, item, kind) {
+  const card = $('article', '', 'card');
+  const actions = $('div', '', 'card-actions');
+  const remove = button('Delete', () => confirmDelete(store, item, kind), 'quiet');
+  remove.setAttribute('aria-label', `Delete ${kind} ${item.name}`);
+  actions.append(remove);
+  card.append(content, actions);
+  return card;
+}
+
+function confirmDelete(store, item, kind) {
+  const token = route;
+  const view = modal(`<div class="modal-head"><h2 id="modal-title">Delete ${kind}?</h2></div>
+    <p data-delete-message></p><p role="status"></p>
+    <div class="modal-actions"><button type="button" data-close autofocus>Cancel</button><button type="button" class="danger" data-delete>Delete ${kind}</button></div>`);
+  view.querySelector('[data-delete-message]').textContent = store === 'walls'
+    ? `Delete “${item.name}” from Wall setups? Existing projects keep their saved measurements.`
+    : `Delete the saved project “${item.name}” and its artwork?`;
+  const remove = view.querySelector('[data-delete]');
+  remove.addEventListener('click', async () => {
+    remove.disabled = true;
+    try {
+      await records.remove(store, item.id);
+      if (!remove.isConnected || token !== route) return;
+      closeModal();
+      await navigate();
+    } catch (error) {
+      if (!remove.isConnected) return;
+      view.querySelector('[role="status"]').textContent = error.message;
+      remove.disabled = false;
+    }
+  });
+}
+
 async function showProjects(token) {
   const projects = await records.list('projects');
   if (token !== route) return;
@@ -108,14 +142,14 @@ async function showProjects(token) {
   if (!projects.length) return empty(section, 'No projects yet', 'Create a project using a saved wall setup.');
   const grid = $('div', null, 'cards');
   for (const item of projects.sort((a, b) => b.updated - a.updated)) {
-    const card = $('a', null, 'card');
+    const card = $('a', null, 'card-content');
     card.href = `#project/${item.id}`;
     const visual = $('div', null, 'card-visual project-visual');
     visual.append(projectGraphic(item));
     const info = $('div', null, 'card-info');
     info.append($('h2', item.name), $('p', `${item.wall.name} · ${item.finalized ? 'Ready to print' : 'Draft'}`, 'muted'));
     card.append(visual, info);
-    grid.append(card);
+    grid.append(removableCard(card, 'projects', item, 'project'));
   }
   section.append(grid);
 }
@@ -127,13 +161,13 @@ async function showWalls(token) {
   if (!walls.length) return empty(section, 'No wall setups yet', 'Measure the distance between the pins and from the pin line to the bottom marker limit.');
   const grid = $('div', null, 'cards');
   for (const wall of walls.sort((a, b) => a.name.localeCompare(b.name))) {
-    const card = button('', () => wallForm(wall), 'card');
+    const card = button('', () => wallForm(wall), 'card-content');
     const visual = $('div', null, 'card-visual');
     visual.append(wallGraphic(wall));
     const info = $('div', null, 'card-info');
     info.append($('h2', wall.name), $('p', `${units(wall.span)} between pins · ${units(wall.drop)} to limit`, 'muted'));
     card.append(visual, info);
-    grid.append(card);
+    grid.append(removableCard(card, 'walls', wall, 'wall setup'));
   }
   section.append(grid);
 }
@@ -153,7 +187,8 @@ function wallForm(wall, after) {
       span: Number(form.elements.span.value), drop: Number(form.elements.drop.value) };
     if (!entry.name || entry.drop <= opening(entry).top) return notice('Enter a name and a marker limit below the reserved top area.');
     try {
-      await records.save('walls', entry);
+      if (wall) await records.update('walls', entry);
+      else await records.save('walls', entry);
       closeModal();
       if (after) await after();
       else if (location.hash === '#walls') await navigate();
@@ -220,7 +255,7 @@ function persist() {
   project.updated = Date.now();
   const snapshot = structuredClone(project);
   byId('save-state').textContent = 'Saving…';
-  pendingSave = pendingSave.catch(() => {}).then(() => records.save('projects', snapshot));
+  pendingSave = pendingSave.catch(() => {}).then(() => records.update('projects', snapshot));
   pendingSave.then(() => {
     if (project?.id === snapshot.id && project.updated === snapshot.updated) byId('save-state').textContent = 'Saved';
   }).catch(error => notice(`Could not save this project. ${error.message}`));
@@ -522,7 +557,7 @@ function refreshPreviewStats() {
   byId('travel-distance').textContent = distance(travelMm);
   byId('total-distance').textContent = distance(drawMm + travelMm);
 
-  const seconds = estimateRunSeconds(rendered.measures, byId('speed').valueAsNumber, botPulleyDiameter());
+  const seconds = estimateRunSeconds(rendered.measures, byId('speed').valueAsNumber, botPulleyDiameter(), readTravelSettings());
   const time = byId('draw-time');
   if (seconds < 59.5) {
     time.textContent = `${Math.max(1, Math.round(seconds))} s`;
@@ -534,6 +569,39 @@ function refreshPreviewStats() {
     if (minutes % 60) parts.push(`${minutes % 60} min`);
     time.textContent = parts.join(' ');
   }
+}
+
+function readTravelSettings() {
+  return { enabled: byId('accelerated-travel').checked, speed: byId('travel-speed').valueAsNumber,
+    acceleration: byId('travel-acceleration').valueAsNumber };
+}
+
+function bindTravelSettings() {
+  const saved = { ...DEFAULT_TRAVEL, ...project.travel };
+  const enable = byId('accelerated-travel');
+  const fields = byId('travel-settings');
+  enable.checked = saved.enabled;
+  fields.hidden = !enable.checked;
+  const save = () => {
+    project.travel = readTravelSettings();
+    changed({ geometry: false });
+    refreshPreviewStats();
+  };
+  for (const [name, suffix] of [['speed', ' mm/s'], ['acceleration', ' mm/s²']]) {
+    const input = byId(`travel-${name}`);
+    const output = byId(`travel-${name}-value`);
+    input.min = TRAVEL_LIMITS[name].min;
+    input.max = TRAVEL_LIMITS[name].max;
+    input.value = saved[name];
+    const update = () => {
+      output.value = `${input.value}${suffix}`;
+      input.setAttribute('aria-valuetext', output.value);
+    };
+    update();
+    input.addEventListener('input', () => { update(); refreshPreviewStats(); });
+    input.addEventListener('change', save);
+  }
+  enable.addEventListener('change', () => { fields.hidden = !enable.checked; save(); });
 }
 
 function refreshModeFields() {
@@ -685,6 +753,7 @@ async function editProject(id, token) {
     });
     input.addEventListener('change', () => { project[key] = input.valueAsNumber; changed({ geometry: key !== 'speed' }); });
   }
+  bindTravelSettings();
   byId('finalize').addEventListener('click', async () => {
     const current = revision;
     setMode('preview');
@@ -857,8 +926,29 @@ async function showLivePrint(signal) {
   carriage.append(svg('rect', { x: -size / 2, y: -size / 2, width: size, height: size, rx: size / 5, class: 'live-carriage' }), tip);
   stage.append(carriage);
   const controls = liveViewControls(stage, wallView, drawingView(strokes, wall.span), wall.span, signal);
-  controls.append(liveFullscreenButton(viewer, signal));
-  viewer.append(status, progressRow, controls, stage);
+  let stopping = false;
+  const stopStatus = $('p', '', 'muted');
+  stopStatus.hidden = true;
+  stopStatus.setAttribute('role', 'status');
+  const stop = button('Stop print', async () => {
+    stopping = true;
+    stop.disabled = true;
+    stopStatus.hidden = true;
+    status.textContent = 'Stopping print…';
+    try {
+      const result = await stopPrint(run.host, run.job);
+      if (!result.accepted) throw new Error('The bot did not acknowledge the stop.');
+    } catch (error) {
+      if (signal.aborted) return;
+      stopping = false;
+      stop.disabled = false;
+      stopStatus.textContent = error.message;
+      stopStatus.hidden = false;
+    }
+  }, 'danger');
+  stop.hidden = true;
+  controls.append(stop, liveFullscreenButton(viewer, signal));
+  viewer.append(status, progressRow, stopStatus, controls, stage);
 
   const { moves, finishedAt } = printTimeline(strokes, home);
   let painted = 0;
@@ -888,22 +978,28 @@ async function showLivePrint(signal) {
   renderAt(0, false);
 
   async function poll() {
-    let complete = false;
+    let terminal = false;
     let nextCheck = 1500;
     try {
       const sample = await printProgress(run.host);
       if (signal.aborted) return;
-      if (sample.job !== run.job || !['drawing', 'complete'].includes(sample.state)) {
+      if (sample.job !== run.job || !['drawing', 'complete', 'stopped'].includes(sample.state)) {
+        stop.hidden = true;
         status.textContent = hasSample ? 'Print status interrupted' : 'Waiting for this print to start';
         return;
       }
-      complete = sample.state === 'complete';
-      status.textContent = complete ? 'Drawing complete' : `Drawing · Pen ${sample.penDown ? 'down' : 'up'}`;
+      const complete = sample.state === 'complete';
+      const stopped = sample.state === 'stopped';
+      terminal = complete || stopped;
+      stop.hidden = terminal || sample.canStop !== true;
+      if (terminal) stopStatus.hidden = true;
+      status.textContent = complete ? 'Drawing complete' : stopped ? 'Drawing stopped' :
+        stopping ? 'Stopping print…' : `Drawing · Pen ${sample.penDown ? 'down' : 'up'}`;
       percent.value = complete ? 100 : sample.percent;
       label.value = `${Math.floor(percent.value)}%`;
       const target = complete ? moves.length : Math.max(cursor, Math.min(moves.length, sample.move + sample.fraction));
       cancelAnimationFrame(pendingFrame);
-      if (!hasSample || complete || target === cursor) renderAt(target, sample.penDown);
+      if (!hasSample || terminal || target === cursor) renderAt(target, sample.penDown);
       else {
         const from = cursor;
         const start = performance.now();
@@ -919,7 +1015,7 @@ async function showLivePrint(signal) {
       nextCheck = 3000;
       if (!signal.aborted) status.textContent = 'Waiting for the bot to reconnect';
     } finally {
-      if (!complete && !signal.aborted) timer = setTimeout(poll, nextCheck);
+      if (!terminal && !signal.aborted) timer = setTimeout(poll, nextCheck);
     }
   }
   signal.addEventListener('abort', () => { clearTimeout(timer); cancelAnimationFrame(pendingFrame); }, { once: true });

@@ -1,4 +1,4 @@
-import { opening } from './drawing.mjs';
+import { opening, TRAVEL_CONTROL_API } from './drawing.mjs';
 import { keyboardControls } from './keyboard.mjs';
 import { savePrint } from './storage.mjs';
 
@@ -74,6 +74,7 @@ async function detect() {
 }
 
 export const printProgress = target => send('print-progress', { host: target });
+export const stopPrint = (target, job) => send('stop-print', { host: target, job });
 
 export function canOpenPrint() {
   return Boolean(state && !running && ['SetTopDistance', 'SvgSelect', 'RetractBelts', 'ExtendToHome', 'PenCalibration', 'BeginDrawing'].includes(state.phase));
@@ -559,7 +560,7 @@ export function printProject(project, drawing) {
        <div class="jog"><span>Carriage</span><button data-position="raise">Raise</button><button data-position="lower">Lower</button></div><p id="carriage-limit" class="muted" hidden>The next step down would pass the saved marker limit.</p>
        <div class="field"><label for="angle">Pen angle</label><output for="angle" id="angle-value"></output><input id="angle" type="range" min="0" max="180" step="1"></div>
        <div class="modal-actions"><button data-action="pen">Test angle</button><button class="primary" data-action="pen-ready">Confirm pen angle</button></div>`,
-      `<p>The bot is ready. It will show progress on its own display once you start the drawing.</p>
+      `<p>The bot is ready. It will show progress on its own display once you start the drawing.</p>${project.travel?.enabled && !(state?.controlApi >= TRAVEL_CONTROL_API) ? '<p>This firmware uses drawing speed for pen-up travel.</p>' : ''}
        <div class="modal-actions"><button class="primary" data-action="start">Start drawing</button></div>`,
       `<p>${previewUnavailable ? 'Studio could not save the live preview. ' : ''}The bot is drawing. You can follow progress on its display.</p><div class="modal-actions"><button class="primary" data-close>Done</button></div>`,
     ];
@@ -744,7 +745,8 @@ export function printProject(project, drawing) {
           }
         }
         startUnconfirmed = true;
-        await request(action, { speed: project.speed, job });
+        const travel = state?.controlApi >= TRAVEL_CONTROL_API ? project.travel : undefined;
+        await request(action, { speed: project.speed, travel, job });
         running = true;
         showConnection();
         if (job && !wizard.aborted && dialog.open) {

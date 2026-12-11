@@ -129,7 +129,8 @@ public:
     void rightStepper(const int dir);
     int extendToHome();
     void runSteppers();
-    float beginLinearTravel(double x, double y, int speed);
+    void haltPrintMotion();
+    float beginLinearTravel(double x, double y, int speed, float minimumDuration = 0);
     PlannedTravel planTravel(Point target);
     void startJog();
     void beginJogSegment(const PlannedTravel& plan);
@@ -145,7 +146,7 @@ public:
     void disableMotors();
 
 private:
-    float beginPlannedTravel(const PlannedTravel& plan, int speed);
+    float beginPlannedTravel(const PlannedTravel& plan, int speed, float minimumDuration);
 };
 
 #endif

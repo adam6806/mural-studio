@@ -4,6 +4,10 @@ const DEFAULT_PULLEY_DIAMETER = 10.14926;
 // The print wizard defaults to 70° down, and the firmware defaults to 90° up.
 const PEN_TRANSITION_SECONDS = 20 / 90 + 0.2;
 
+export const DEFAULT_TRAVEL = { enabled: false, speed: 22, acceleration: 25 };
+export const TRAVEL_LIMITS = { speed: { min: 5, max: 40 }, acceleration: { min: 5, max: 80 }, motorRate: 2000 };
+export const TRAVEL_CONTROL_API = 7;
+
 export function opening(wall, { side, top } = METRICS) {
   const width = wall.span * (1 - 2 * side);
   return { left: -width / 2, right: width / 2, top: wall.span * top, bottom: wall.drop, width };
@@ -217,6 +221,7 @@ export function drawingMeasures(strokes, wall) {
   let drawMm = 0;
   let travelMm = 0;
   let motorMm = 0;
+  const travelLegs = [];
 
   function travel([targetX, targetY], drawing) {
     const dx = targetX - x;
@@ -226,16 +231,19 @@ export function drawingMeasures(strokes, wall) {
     else travelMm += length;
     // Sample longer moves so a belt that changes direction still contributes to the estimate.
     const samples = Math.min(24, Math.ceil(length / 20));
+    let legMotorMm = 0;
     for (let index = 1; index <= samples; index++) {
       const ratio = index / samples;
       const currentX = x + dx * ratio;
       const currentY = y + dy * ratio;
       const nextLeft = Math.hypot(halfSpan + currentX, currentY);
       const nextRight = Math.hypot(halfSpan - currentX, currentY);
-      motorMm += Math.max(Math.abs(nextLeft - left), Math.abs(nextRight - right));
+      legMotorMm += Math.max(Math.abs(nextLeft - left), Math.abs(nextRight - right));
       left = nextLeft;
       right = nextRight;
     }
+    motorMm += legMotorMm;
+    if (!drawing && length > 0) travelLegs.push({ length, motorMm: legMotorMm });
     x = targetX;
     y = targetY;
   }
@@ -245,11 +253,23 @@ export function drawingMeasures(strokes, wall) {
     for (let index = 1; index < stroke.length; index++) travel(stroke[index], true);
   }
   travel(home, false);
-  return { drawMm, travelMm, motorMm, penTransitions: strokes.length * 2 };
+  return { drawMm, travelMm, motorMm, travelLegs, penTransitions: strokes.length * 2 };
 }
 
-export function estimateRunSeconds({ motorMm, penTransitions }, speed, diameter = DEFAULT_PULLEY_DIAMETER) {
-  return motorMm * STEPS_PER_ROTATION / (Math.PI * diameter * speed) + penTransitions * PEN_TRANSITION_SECONDS;
+export function estimateRunSeconds({ motorMm, penTransitions, travelLegs = [] }, speed, diameter = DEFAULT_PULLEY_DIAMETER, travel) {
+  const stepsPerMm = STEPS_PER_ROTATION / (Math.PI * diameter);
+  let seconds = motorMm * stepsPerMm / speed + penTransitions * PEN_TRANSITION_SECONDS;
+  if (travel?.enabled) {
+    for (const leg of travelLegs) {
+      const peak = Math.min(travel.speed, Math.sqrt(travel.acceleration * leg.length));
+      const rampTime = peak / travel.acceleration;
+      const cruiseDistance = Math.max(0, leg.length - peak * rampTime);
+      const planned = 2 * rampTime + cruiseDistance / peak;
+      const motorSteps = leg.motorMm * stepsPerMm;
+      seconds += Math.max(planned, motorSteps / TRAVEL_LIMITS.motorRate) - motorSteps / speed;
+    }
+  }
+  return seconds;
 }
 
 export function pathPreview(strokes) {
