@@ -13,12 +13,14 @@ class InterpolatingMovementTask : public Task {
     TravelSettings travel;
     TravelProfile profile;
     double length = 0;
+    bool motorLimitReached = false;
     void advance();
     public:
     const static char* NAME;
     InterpolatingMovementTask(Movement *movement, Movement::Point target, int speed, TravelSettings travel = {});
     bool isDone();
     Movement::Point reachedPoint() const { return position; }
+    bool reachedMotorLimit() const { return motorLimitReached; }
     void startRunning();
     const char* name() {
         return NAME;

@@ -239,7 +239,11 @@ bool Runner::run()
         return true;
     }
 
-    if (currentTask->isDone())
+    const bool taskDone = currentTask->isDone();
+    if (current.travelTest) {
+        current.motorLimitReached |= static_cast<InterpolatingMovementTask*>(currentTask)->reachedMotorLimit();
+    }
+    if (taskDone)
     {
         if (currentTask->name() == InterpolatingMovementTask::NAME) {
             current.fraction = 1;

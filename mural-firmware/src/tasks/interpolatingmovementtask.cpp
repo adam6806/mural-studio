@@ -52,5 +52,6 @@ void InterpolatingMovementTask::advance() {
     const double from = length - Movement::distanceBetweenPoints(position, target);
     const double to = length - Movement::distanceBetweenPoints(next, target);
     const float seconds = profile.timeAt(to) - profile.timeAt(from);
-    movement->beginLinearTravel(next.x, next.y, moveSpeedSteps, seconds);
+    const float plannedTime = movement->beginLinearTravel(next.x, next.y, moveSpeedSteps, seconds);
+    motorLimitReached |= plannedTime > seconds;
 }

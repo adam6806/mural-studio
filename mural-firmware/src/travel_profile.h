@@ -6,9 +6,11 @@
 struct TravelSettings {
     double speed = 0;         // mm/s along the wall
     double acceleration = 0;  // mm/s² along the wall
+    bool useMotorSpeedLimit = false;
 
     bool enabled() const {
-        return speed >= 5 && speed <= 40 && acceleration >= 5 && acceleration <= 80;
+        return (useMotorSpeedLimit || (speed >= 5 && speed <= 40)) &&
+            acceleration >= 5 && acceleration <= 80;
     }
 };
 
@@ -26,7 +28,9 @@ public:
 
     TravelProfile(double length, const TravelSettings& settings) : length(length), acceleration(settings.acceleration) {
         if (length <= 0 || !settings.enabled()) return;
-        peak = std::min(settings.speed, std::sqrt(acceleration * length));
+        const double rampPeak = std::sqrt(acceleration * length);
+        // In a motor-limit sweep, the belt step rate caps each segment downstream.
+        peak = settings.useMotorSpeedLimit ? rampPeak : std::min(settings.speed, rampPeak);
         rampTime = peak / acceleration;
         rampDistance = peak * rampTime / 2;
         total = 2 * rampTime + std::max(0.0, length - 2 * rampDistance) / peak;

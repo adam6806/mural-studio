@@ -20,6 +20,7 @@ class Runner {
         bool complete = false;
         bool stopped = false;
         bool travelTest = false;
+        bool motorLimitReached = false;
         uint32_t elapsedMs = 0;
         uint32_t sweepMs = 0;
     };

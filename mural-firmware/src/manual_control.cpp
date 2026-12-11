@@ -309,7 +309,11 @@ void ManualControl::travelTest(AsyncWebServerRequest* request) {
     }
     TravelSettings settings;
     const String job = request->arg("job");
-    if (!parseNumber(request->arg("travelSpeed"), settings.speed) ||
+    settings.useMotorSpeedLimit = request->hasParam("motorRate", true);
+    const bool validSpeed = settings.useMotorSpeedLimit
+        ? request->arg("motorRate") == String(moveSpeedSteps) && !request->hasParam("travelSpeed", true)
+        : parseNumber(request->arg("travelSpeed"), settings.speed);
+    if (!validSpeed ||
         !parseNumber(request->arg("travelAcceleration"), settings.acceleration) || !settings.enabled() ||
         job.length() != 36 || strspn(job.c_str(), "0123456789abcdef-") != job.length()) {
         request->send(400, "text/plain", "Choose valid travel test settings");
