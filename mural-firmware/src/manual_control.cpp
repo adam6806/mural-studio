@@ -310,14 +310,26 @@ void ManualControl::travelTest(AsyncWebServerRequest* request) {
     TravelSettings settings;
     const String job = request->arg("job");
     settings.useMotorSpeedLimit = request->hasParam("motorRate", true);
+    double motorRate;
     const bool validSpeed = settings.useMotorSpeedLimit
-        ? request->arg("motorRate") == String(moveSpeedSteps) && !request->hasParam("travelSpeed", true)
+        ? parseNumber(request->arg("motorRate"), motorRate) && motorRate == floor(motorRate) &&
+            motorRate >= printSpeedSteps && motorRate <= travelTestMotorRateLimit && !request->hasParam("travelSpeed", true)
         : parseNumber(request->arg("travelSpeed"), settings.speed);
     if (!validSpeed ||
         !parseNumber(request->arg("travelAcceleration"), settings.acceleration) || !settings.enabled() ||
         job.length() != 36 || strspn(job.c_str(), "0123456789abcdef-") != job.length()) {
         request->send(400, "text/plain", "Choose valid travel test settings");
         return;
+    }
+    if (settings.useMotorSpeedLimit) settings.maxMotorRate = static_cast<int>(motorRate);
+    if (request->hasParam("minMotorRate", true)) {
+        double minRate;
+        if (!settings.useMotorSpeedLimit || !parseNumber(request->arg("minMotorRate"), minRate) || minRate != floor(minRate) ||
+            minRate < printSpeedSteps || minRate > settings.maxMotorRate) {
+            request->send(400, "text/plain", "Choose a starting rate within the sweep's motor range");
+            return;
+        }
+        settings.minMotorRate = static_cast<int>(minRate);
     }
     if (!returnAvailable || wallSpan != movement.getTopDistance() || !movement.positionKnown()) {
         request->send(409, "text/plain", "Set the 45 degree position before testing travel");

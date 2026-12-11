@@ -96,6 +96,7 @@ void PhaseManager::respondWithState(AsyncWebServerRequest *request) {
     root["freeKb"] = cachedFreeKb;
     root["wifiFirmwareUpdate"] = true;
     root["controlApi"] = 9;
+    root["travelTestMotorRateLimit"] = travelTestMotorRateLimit;
 
     root.printTo(*response);
     request->send(response);

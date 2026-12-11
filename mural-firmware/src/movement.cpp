@@ -74,9 +74,8 @@ Movement::Movement(Display *display)
     rightMotor->setPinsInverted(RIGHT_DIR_INVERTED);
 #endif
 
-    leftMotor->setMaxSpeed(moveSpeedSteps);
+    setMotorRateLimit(moveSpeedSteps);
     leftMotor->disableOutputs();
-    rightMotor->setMaxSpeed(moveSpeedSteps);
     rightMotor->disableOutputs();
 
     topDistance = -1;
@@ -484,6 +483,11 @@ Movement::PlannedTravel Movement::prepareLinearTravel(Point target)
 float Movement::beginLinearTravel(double x, double y, int speed) {
     const auto plan = prepareLinearTravel(Point(x, y));
     return beginPlannedTravel(plan, travelStepDeltas(plan), speed, 0);
+}
+
+void Movement::setMotorRateLimit(int speed) {
+    leftMotor->setMaxSpeed(speed);
+    rightMotor->setMaxSpeed(speed);
 }
 
 bool Movement::beginAcceleratedTravel(Point target, int drawingRate, const TravelSettings& travel,
