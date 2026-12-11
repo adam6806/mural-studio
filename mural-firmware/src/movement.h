@@ -76,6 +76,7 @@ private:
 #endif
     Display *display;
     void setOrigin();
+    bool estimatedPrintHome = false;
 
     struct Lengths { int left; int right; };
     Lengths getBeltLengths(double x, double y);
@@ -114,6 +115,10 @@ public:
 
     bool isMoving();
     bool hasStartedHoming();
+    bool hasPrintReference() { return hasStartedHoming() || estimatedPrintHome; }
+    bool hasEstimatedPrintHome() const { return estimatedPrintHome; }
+    bool use45DegreePrintHome(double bottomFromPins);
+    static Point estimated45DegreePosition(int span);
     bool positionKnown() const;
     void clearSetup();
     void invalidatePosition();

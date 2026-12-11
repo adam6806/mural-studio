@@ -100,6 +100,7 @@ void Movement::setTopDistance(const int distance) {
 void Movement::invalidatePosition() {
     homed = false;
     startedHoming = false;
+    estimatedPrintHome = false;
     X = Y = -1;
     gamma_last_position = 0;
 }
@@ -121,6 +122,20 @@ void Movement::setEstimatedPosition(double x, double y) {
     Y = y;
     homed = true;
     startedHoming = false;
+    estimatedPrintHome = false;
+}
+
+Movement::Point Movement::estimated45DegreePosition(int span) {
+    return Point(span * (0.5 - safeXFraction), span * (0.5 - safeYFraction));
+}
+
+bool Movement::use45DegreePrintHome(double bottomFromPins) {
+    if (topDistance <= pulleyAxisDistance || !std::isfinite(bottomFromPins) ||
+        bottomFromPins < topDistance * 0.5 || bottomFromPins > 100000 || isMoving()) return false;
+    const auto point = estimated45DegreePosition(topDistance);
+    setEstimatedPosition(point.x, point.y);
+    estimatedPrintHome = true;
+    return true;
 }
 
 void Movement::resumeTopDistance(int distance /* = d_pin in mm */) {
@@ -140,6 +155,7 @@ void Movement::resumeTopDistance(int distance /* = d_pin in mm */) {
 
 void Movement::setOrigin()
 {
+    estimatedPrintHome = false;
     const int homedStepsOffset = int((homedStepOffsetMM / circumference) * stepsPerRotation);
     leftMotor->setCurrentPosition(homedStepsOffset);
     rightMotor->setCurrentPosition(homedStepsOffset);
@@ -193,7 +209,7 @@ Movement::Point Movement::getHomeCoordinates() {
         return Point(0, 0);
     }
 
-    return Point(width / 2, HOME_Y_OFFSET_MM);
+    return estimatedPrintHome ? estimated45DegreePosition(topDistance) : Point(width / 2, HOME_Y_OFFSET_MM);
 }
 
 int Movement::extendToHome()

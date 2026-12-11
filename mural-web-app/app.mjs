@@ -1,7 +1,7 @@
 import * as records from './storage.mjs';
 import { opening, frame, pathPreview, moveArtwork, estimateRunSeconds, drawingHome, travelMoves, printTimeline, zoomView, drawingView, DEFAULT_TRAVEL, TRAVEL_LIMITS } from './drawing.mjs';
 import { readArtworkFile, artworkUrl, generate, generationSettings, generationOptions } from './artwork.mjs';
-import { modal, closeModal, canOpenPrint, botPulleyDiameter, initializeBot, printProject, showBotControls, showStorage, printProgress, stopPrint } from './printer.mjs';
+import { modal, closeModal, canOpenPrint, botPulleyDiameter, initializeBot, printProject, showBotControls, showStorage, botHost, printProgress, stopPrint } from './printer.mjs';
 
 const main = document.querySelector('#main');
 const byId = id => document.getElementById(id);
@@ -572,15 +572,17 @@ function refreshPreviewStats() {
 }
 
 function readTravelSettings() {
-  return { enabled: byId('accelerated-travel').checked, speed: byId('travel-speed').valueAsNumber,
+  return { enabled: byId('accelerated-travel').checked, useMotorLimit: byId('travel-motor-limit').checked, speed: byId('travel-speed').valueAsNumber,
     acceleration: byId('travel-acceleration').valueAsNumber };
 }
 
 function bindTravelSettings() {
   const saved = { ...DEFAULT_TRAVEL, ...project.travel };
   const enable = byId('accelerated-travel');
+  const motorLimit = byId('travel-motor-limit');
   const fields = byId('travel-settings');
   enable.checked = saved.enabled;
+  motorLimit.checked = saved.useMotorLimit;
   fields.hidden = !enable.checked;
   const save = () => {
     project.travel = readTravelSettings();
@@ -601,6 +603,9 @@ function bindTravelSettings() {
     input.addEventListener('input', () => { update(); refreshPreviewStats(); });
     input.addEventListener('change', save);
   }
+  const updateMotorLimit = () => { byId('travel-speed').closest('label').hidden = motorLimit.checked; };
+  updateMotorLimit();
+  motorLimit.addEventListener('change', () => { updateMotorLimit(); save(); });
   enable.addEventListener('change', () => { fields.hidden = !enable.checked; save(); });
 }
 
@@ -882,31 +887,10 @@ function liveFullscreenButton(viewer, signal) {
   return entrance;
 }
 
-async function showLivePrint(signal) {
-  const run = await records.lastPrint();
-  if (signal.aborted) return;
-  const page = $('section', '', 'live-page');
-  page.append($('h1', run ? `Live print · ${run.name}` : 'Live print'));
-  main.replaceChildren(page);
-  if (!run) {
-    page.append($('p', 'Start a drawing from a project to see it here.', 'muted'));
-    return;
-  }
-
-  const progressRow = $('div', '', 'live-progress');
-  const status = $('p', 'Waiting for print status…');
-  status.setAttribute('role', 'status');
-  const percent = $('progress');
-  percent.max = 100;
-  percent.setAttribute('aria-label', 'Drawing progress');
-  const label = $('output');
-  progressRow.append(percent, label);
-  const viewer = $('div', '', 'live-view');
-  page.append(viewer);
-
+function livePrintCanvas(run, signal) {
   const { wall, strokes } = run;
   const box = opening(wall);
-  const home = drawingHome(box);
+  const home = drawingHome(box, run.homeY);
   const pad = wall.span * 0.06;
   const bottom = Math.max(wall.drop, home[1]);
   const wallView = [-wall.span / 2 - pad, -pad, wall.span + 2 * pad, bottom + 2 * pad];
@@ -926,34 +910,11 @@ async function showLivePrint(signal) {
   carriage.append(svg('rect', { x: -size / 2, y: -size / 2, width: size, height: size, rx: size / 5, class: 'live-carriage' }), tip);
   stage.append(carriage);
   const controls = liveViewControls(stage, wallView, drawingView(strokes, wall.span), wall.span, signal);
-  let stopping = false;
-  const stopStatus = $('p', '', 'muted');
-  stopStatus.hidden = true;
-  stopStatus.setAttribute('role', 'status');
-  const stop = button('Stop print', async () => {
-    stopping = true;
-    stop.disabled = true;
-    stopStatus.hidden = true;
-    status.textContent = 'Stopping print…';
-    try {
-      const result = await stopPrint(run.host, run.job);
-      if (!result.accepted) throw new Error('The bot did not acknowledge the stop.');
-    } catch (error) {
-      if (signal.aborted) return;
-      stopping = false;
-      stop.disabled = false;
-      stopStatus.textContent = error.message;
-      stopStatus.hidden = false;
-    }
-  }, 'danger');
-  stop.hidden = true;
-  controls.append(stop, liveFullscreenButton(viewer, signal));
-  viewer.append(status, progressRow, stopStatus, controls, stage);
 
   const { moves, finishedAt } = printTimeline(strokes, home);
   let painted = 0;
   let cursor = 0;
-  let pendingFrame, timer;
+  let pendingFrame;
   let hasSample = false;
   function renderAt(value, penDown) {
     cursor = value;
@@ -977,15 +938,94 @@ async function showLivePrint(signal) {
   }
   renderAt(0, false);
 
-  async function poll() {
+  function update(sample, terminal) {
+    const target = sample.state === 'complete' ? moves.length : Math.max(cursor, Math.min(moves.length, sample.move + sample.fraction));
+    cancelAnimationFrame(pendingFrame);
+    if (!hasSample || terminal || target === cursor) renderAt(target, sample.penDown);
+    else {
+      const from = cursor;
+      const start = performance.now();
+      const frame = now => {
+        const fraction = Math.min(1, (now - start) / 1200);
+        renderAt(from + (target - from) * fraction, sample.penDown);
+        if (fraction < 1) pendingFrame = requestAnimationFrame(frame);
+      };
+      pendingFrame = requestAnimationFrame(frame);
+    }
+    hasSample = true;
+  }
+  const cancel = () => cancelAnimationFrame(pendingFrame);
+  signal.addEventListener('abort', cancel, { once: true });
+  return { stage, controls, update, cancel };
+}
+
+async function showLivePrint(signal) {
+  const target = botHost();
+  const [savedRun, initial] = await Promise.all([
+    records.lastPrint().catch(() => null), printProgress(target).catch(() => null),
+  ]);
+  if (signal.aborted) return;
+  const activeJob = initial?.state === 'drawing' ? initial.job : undefined;
+  const run = savedRun?.host === target && (!activeJob || activeJob === savedRun.job) ? savedRun : null;
+  const job = activeJob || run?.job;
+  const page = $('section', '', 'live-page');
+  page.append($('h1', run ? `Live print · ${run.name}` : 'Live print'));
+  main.replaceChildren(page);
+  if (!job) {
+    page.append($('p', 'No active print.', 'muted'));
+    return;
+  }
+
+  const progressRow = $('div', '', 'live-progress');
+  const status = $('p', 'Waiting for print status…');
+  status.setAttribute('role', 'status');
+  const percent = $('progress');
+  percent.max = 100;
+  percent.setAttribute('aria-label', 'Drawing progress');
+  const label = $('output');
+  progressRow.append(percent, label);
+  const viewer = $('div', '', 'live-view');
+  page.append(viewer);
+  const canvas = run ? livePrintCanvas(run, signal) : null;
+  const controls = canvas?.controls ?? $('div', '', 'live-controls');
+  let stopping = false;
+  const stopStatus = $('p', '', 'muted');
+  stopStatus.hidden = true;
+  stopStatus.setAttribute('role', 'status');
+  const stop = button('Stop print', async () => {
+    stopping = true;
+    stop.disabled = true;
+    stopStatus.hidden = true;
+    status.textContent = 'Stopping print…';
+    try {
+      const result = await stopPrint(target, job);
+      if (!result.accepted) throw new Error('The bot did not acknowledge the stop.');
+    } catch (error) {
+      if (signal.aborted) return;
+      stopping = false;
+      stop.disabled = false;
+      stopStatus.textContent = error.message;
+      stopStatus.hidden = false;
+    }
+  }, 'danger');
+  stop.hidden = true;
+  controls.append(stop);
+  viewer.append(status, progressRow, stopStatus, controls);
+  if (canvas) {
+    controls.append(liveFullscreenButton(viewer, signal));
+    viewer.append(canvas.stage);
+  }
+
+  let timer;
+  async function poll(firstSample) {
     let terminal = false;
     let nextCheck = 1500;
     try {
-      const sample = await printProgress(run.host);
+      const sample = firstSample ?? await printProgress(target);
       if (signal.aborted) return;
-      if (sample.job !== run.job || !['drawing', 'complete', 'stopped'].includes(sample.state)) {
+      if (sample.job !== job || !['drawing', 'complete', 'stopped'].includes(sample.state)) {
         terminal = true;
-        cancelAnimationFrame(pendingFrame);
+        canvas?.cancel();
         byId('live-nav').hidden = true;
         viewer.hidden = true;
         page.append($('p', sample.state === 'drawing' ? 'The bot is drawing a different job.' : 'No active print.', 'muted'));
@@ -1003,20 +1043,7 @@ async function showLivePrint(signal) {
         stopping ? 'Stopping print…' : `Drawing · Pen ${sample.penDown ? 'down' : 'up'}`;
       percent.value = complete ? 100 : sample.percent;
       label.value = `${Math.floor(percent.value)}%`;
-      const target = complete ? moves.length : Math.max(cursor, Math.min(moves.length, sample.move + sample.fraction));
-      cancelAnimationFrame(pendingFrame);
-      if (!hasSample || terminal || target === cursor) renderAt(target, sample.penDown);
-      else {
-        const from = cursor;
-        const start = performance.now();
-        const frame = now => {
-          const fraction = Math.min(1, (now - start) / 1200);
-          renderAt(from + (target - from) * fraction, sample.penDown);
-          if (fraction < 1) pendingFrame = requestAnimationFrame(frame);
-        };
-        pendingFrame = requestAnimationFrame(frame);
-      }
-      hasSample = true;
+      canvas?.update(sample, terminal);
     } catch {
       nextCheck = 3000;
       if (!signal.aborted) status.textContent = 'Waiting for the bot to reconnect';
@@ -1024,8 +1051,8 @@ async function showLivePrint(signal) {
       if (!terminal && !signal.aborted) timer = setTimeout(poll, nextCheck);
     }
   }
-  signal.addEventListener('abort', () => { clearTimeout(timer); cancelAnimationFrame(pendingFrame); }, { once: true });
-  poll();
+  signal.addEventListener('abort', () => clearTimeout(timer), { once: true });
+  poll(initial);
 }
 
 async function navigate() {

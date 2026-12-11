@@ -1,6 +1,6 @@
-import { opening, TRAVEL_CONTROL_API } from './drawing.mjs';
+import { opening, TRAVEL_CONTROL_API, PRINT_REFERENCE_CONTROL_API } from './drawing.mjs';
 import { keyboardControls } from './keyboard.mjs';
-import { lastPrint, savePrint } from './storage.mjs';
+import { savePrint } from './storage.mjs';
 
 const dialog = document.querySelector('#modal');
 const content = document.querySelector('#modal-content');
@@ -70,10 +70,8 @@ async function refreshLiveTab() {
   if (!liveTab.hidden || checkingLiveTab) return;
   checkingLiveTab = true;
   try {
-    const run = await lastPrint();
-    if (run?.host !== target || target !== host || !running) return;
     const sample = await printProgress(target);
-    if (target === host && running && state?.controlApi >= 6 && sample.state === 'drawing' && sample.job === run.job) {
+    if (target === host && running && state?.controlApi >= 6 && sample.state === 'drawing' && sample.job) {
       liveTab.dataset.host = target;
       liveTab.hidden = false;
     }
@@ -102,6 +100,7 @@ async function detect() {
 
 export const printProgress = target => send('print-progress', { host: target });
 export const stopPrint = (target, job) => send('stop-print', { host: target, job });
+export const botHost = () => host;
 
 export function canOpenPrint() {
   return Boolean(state && !running && ['SetTopDistance', 'SvgSelect', 'RetractBelts', 'ExtendToHome', 'PenCalibration', 'BeginDrawing'].includes(state.phase));
@@ -568,30 +567,35 @@ export function printProject(project, drawing) {
   let calibration = 70;
   const box = opening(project.wall);
   let carriage = box.top + 350;
+  let homeY;
   let startUnconfirmed = false;
   let previewUnavailable = false;
   const wizard = modalSignal();
 
   function page() {
+    const canUse45DegreePosition = state?.controlApi >= PRINT_REFERENCE_CONTROL_API && project.wall.drop >= project.wall.span / 2;
+    const needsMotorLimitUpdate = project.travel?.enabled && project.travel.useMotorLimit && !(state?.controlApi >= PRINT_REFERENCE_CONTROL_API);
     const sections = [
       `<p>Confirm the wall for this drawing. The saved pin spacing and drawing job will be sent to the bot.</p>
        <p id="print-wall" class="print-wall"></p><p id="print-space" class="muted"></p><p id="print-readiness" role="status"></p>
        <div id="upload-progress" class="upload-progress" hidden><progress aria-label="Drawing upload progress" max="100" value="0"></progress><output>0%</output></div>
        <div class="modal-actions"><button class="primary" data-action="prepare">Send drawing</button></div>`,
-      `<p>Place the belt loops on the homing screws. Toggle Retract for either belt or both. Turn off each motor as soon as its belt is fully retracted, then continue.</p>
+      `${canUse45DegreePosition ? `<p>If the bot is hanging at center with both belts at 45°, you can use that position as home.</p>
+       <button type="button" data-action="home-45">Use 45° position</button>` : ''}
+       <p>To home the belts, place their loops on the homing screws. Toggle Retract for either belt or both. Turn off each motor as soon as its belt is fully retracted, then continue.</p>
        ${beltRows('belt', 'Retract', 'Extend')}
        <div class="modal-actions"><button class="primary" data-action="belts-ready">Belts are retracted</button></div>`,
       `<p>Make sure both belts are clear. The bot will extend to its calculated home position.</p>
        <div class="modal-actions"><button class="primary" data-action="home">Extend to home</button></div>`,
-      `<p>Hang the bot from the wall pins using the extended belt loops. Adjust the pen until it touches the wall. You can raise or lower the carriage to check contact.</p>
+      `<p>${homeY === undefined ? 'Hang the bot from the wall pins using the extended belt loops. ' : ''}Adjust the pen until it touches the wall. You can raise or lower the carriage to check contact.</p>
        <div class="jog"><span>Carriage</span><button data-position="raise">Raise</button><button data-position="lower">Lower</button></div><p id="carriage-limit" class="muted" hidden>The next step down would pass the saved marker limit.</p>
        <div class="field"><label for="angle">Pen angle</label><output for="angle" id="angle-value"></output><input id="angle" type="range" min="0" max="180" step="1"></div>
        <div class="modal-actions"><button data-action="pen">Test angle</button><button class="primary" data-action="pen-ready">Confirm pen angle</button></div>`,
-      `<p>The bot is ready. It will show progress on its own display once you start the drawing.</p>${project.travel?.enabled && !(state?.controlApi >= TRAVEL_CONTROL_API) ? '<p>This firmware uses drawing speed for pen-up travel.</p>' : ''}
+      `<p>The bot is ready. It will show progress on its own display once you start the drawing.</p>${needsMotorLimitUpdate ? '<p>Update the firmware to use the motor speed limit for pen-up travel.</p>' : project.travel?.enabled && !(state?.controlApi >= TRAVEL_CONTROL_API) ? '<p>This firmware uses drawing speed for pen-up travel.</p>' : ''}
        <div class="modal-actions"><button class="primary" data-action="start">Start drawing</button></div>`,
       `<p>${previewUnavailable ? 'Studio could not save the live preview. ' : ''}The bot is drawing. You can follow progress on its display.</p><div class="modal-actions"><button class="primary" data-close>Done</button></div>`,
     ];
-    const titles = ['Send drawing', 'Retract the belts', 'Extend to home', 'Calibrate the pen', 'Ready to draw', 'Drawing started'];
+    const titles = ['Send drawing', canUse45DegreePosition ? 'Set the starting position' : 'Retract the belts', 'Extend to home', 'Calibrate the pen', 'Ready to draw', 'Drawing started'];
     const view = modal(`<div class="modal-head"><h2 id="modal-title">${titles[phase]}</h2><button data-close type="button" aria-label="Close">×</button></div>
       ${phase < 5 ? `<p class="step-label">Step ${phase + 1} of 5</p>` : ''}${sections[phase]}<p id="print-status" role="status" aria-live="polite"></p>`);
     view.querySelector('#print-wall')?.append(`${project.name} · ${project.wall.name} · ${project.wall.span} mm between pins`);
@@ -612,10 +616,14 @@ export function printProject(project, drawing) {
       limitCarriage(view);
     }
     const start = view.querySelector('[data-action="start"]');
-    if (start) start.disabled = startUnconfirmed;
+    if (start) start.disabled = startUnconfirmed || needsMotorLimitUpdate;
     if (phase === 1) {
       const next = view.querySelector('[data-action="belts-ready"]');
-      const enable = beltControls(view, () => target, view.querySelector('#print-status'), modalSignal(), moving => { next.disabled = moving || busy; });
+      const use45 = view.querySelector('[data-action="home-45"]');
+      const enable = beltControls(view, () => target, view.querySelector('#print-status'), modalSignal(), moving => {
+        next.disabled = moving || busy;
+        if (use45) use45.disabled = next.disabled;
+      });
       document.addEventListener('botstate', () => { if (next.isConnected) enable(Boolean(state && state.phase === 'RetractBelts')); }, { signal: modalSignal() });
     }
     for (const button of view.querySelectorAll('[data-action], [data-position]')) button.addEventListener('click', () => run(view, button));
@@ -744,6 +752,13 @@ export function printProject(project, drawing) {
       } else if (action === 'belts-ready') {
         state = await request(action);
         phase = 2;
+      } else if (action === 'home-45') {
+        state = await request(action, { drop: project.wall.drop });
+        homeY = state.homeY;
+        carriage = box.top + homeY;
+        const marker = await request('manual-state').catch(() => null);
+        if (Number.isInteger(marker?.downAngle) && marker.downAngle >= 0) calibration = marker.downAngle;
+        phase = 3;
       } else if (action === 'home') {
         status.textContent = 'Extending to home…';
         if (!await completeHoming(status)) return;
@@ -764,7 +779,7 @@ export function printProject(project, drawing) {
         if (state?.controlApi >= 6) {
           const id = crypto.randomUUID();
           try {
-            await savePrint({ job: id, host: target, name: project.name, wall: project.wall, strokes: drawing.strokes });
+            await savePrint({ job: id, host: target, name: project.name, wall: project.wall, strokes: drawing.strokes, homeY });
             job = id;
           } catch {
             previewUnavailable = true;

@@ -208,7 +208,7 @@ void ManualControl::home(AsyncWebServerRequest* request) {
         }
         point = movement.getCoordinates();
     } else {
-        point = Movement::Point(span * (1 - 2 * safeXFraction) / 2, span * (0.5 - safeYFraction));
+        point = Movement::estimated45DegreePosition(static_cast<int>(span));
     }
     const double width = span * (1 - 2 * safeXFraction);
     if (point.x < 0 || point.x > width || point.y < 0 || point.y > bottomLimit) {

@@ -45,7 +45,7 @@ bool allowWizardCommand(AsyncWebServerRequest* request) {
 
 bool requirePrintHome(AsyncWebServerRequest* request) {
     if (!allowWizardCommand(request)) return false;
-    if (!movement->isMoving() && movement->positionKnown() && movement->hasStartedHoming()) return true;
+    if (!movement->isMoving() && movement->positionKnown() && movement->hasPrintReference()) return true;
     request->send(409, "text/plain", "Home the bot in print setup before continuing");
     return false;
 }
@@ -61,7 +61,7 @@ void handleUpload(AsyncWebServerRequest *request, String filename, size_t index,
 
 void handleGetState(AsyncWebServerRequest *request) {
     if (runner->isRunning()) {
-        request->send(200, "application/json", "{\"phase\":\"Drawing\",\"controlApi\":7}");
+        request->send(200, "application/json", "{\"phase\":\"Drawing\",\"controlApi\":8}");
         return;
     }
     phaseManager->respondWithState(request);
@@ -79,6 +79,10 @@ void handlePrintProgress(AsyncWebServerRequest *request) {
 }
 
 void handleStopPrint(AsyncWebServerRequest* request) {
+    if (strcmp(request->methodToString(), "POST") != 0) {
+        request->send(405, "text/plain", "Use POST to stop a drawing");
+        return;
+    }
     if (!request->hasParam("job", true) || !runner->requestStop(request->getParam("job", true)->value().c_str())) {
         request->send(409, "text/plain", "This drawing is no longer active");
         return;
@@ -177,8 +181,10 @@ void setup()
     Serial.println("Initialized runner");
 
     server.addMiddleware([](AsyncWebServerRequest* request, ArMiddlewareNext next) {
-        const bool status = request->method() == HTTP_GET && (request->url() == "/getState" || request->url() == "/printProgress");
-        const bool stop = request->method() == HTTP_POST && request->url() == "/stopPrint";
+        // WiFiManager's WebServer and ESPAsyncWebServer use different HTTP method enums.
+        const char* method = request->methodToString();
+        const bool status = strcmp(method, "GET") == 0 && (request->url() == "/getState" || request->url() == "/printProgress");
+        const bool stop = strcmp(method, "POST") == 0 && request->url() == "/stopPrint";
         if (runner->isRunning() && !status && !stop) request->send(409, "text/plain", "Drawing in progress");
         else next();
     });
@@ -195,6 +201,17 @@ void setup()
 
     server.on("/extendToHome", HTTP_POST, [](AsyncWebServerRequest *request)
               { if (allowWizardCommand(request)) phaseManager->getCurrentPhase()->extendToHome(request); });
+
+    server.on("/use45DegreePrintHome", HTTP_POST, [](AsyncWebServerRequest *request) {
+        if (!allowWizardCommand(request)) return;
+        if (strcmp(phaseManager->getCurrentPhase()->getName(), "RetractBelts") != 0 ||
+            !movement->use45DegreePrintHome(request->arg("drop").toDouble())) {
+            request->send(409, "text/plain", "Send the drawing first and choose a wall that fits the 45-degree position");
+            return;
+        }
+        phaseManager->setPhase(PhaseManager::PenCalibration);
+        phaseManager->respondWithState(request);
+    });
 
     server.on("/setServo", HTTP_POST, [](AsyncWebServerRequest *request)
               { if (allowWizardCommand(request)) phaseManager->getCurrentPhase()->setServo(request); });
@@ -227,7 +244,7 @@ void setup()
               { handleGetState(request); });
 
     server.on("/printProgress", HTTP_GET, handlePrintProgress);
-    server.on("/stopPrint", HTTP_POST, handleStopPrint);
+    server.on("/stopPrint", HTTP_ANY, handleStopPrint);
 
     server.on(
         "/uploadCommands", HTTP_POST,

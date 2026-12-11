@@ -4,9 +4,10 @@ const DEFAULT_PULLEY_DIAMETER = 10.14926;
 // The print wizard defaults to 70° down, and the firmware defaults to 90° up.
 const PEN_TRANSITION_SECONDS = 20 / 90 + 0.2;
 
-export const DEFAULT_TRAVEL = { enabled: false, speed: 22, acceleration: 25 };
+export const DEFAULT_TRAVEL = { enabled: false, useMotorLimit: false, speed: 22, acceleration: 25 };
 export const TRAVEL_LIMITS = { speed: { min: 5, max: 40 }, acceleration: { min: 5, max: 80 }, motorRate: 2000 };
 export const TRAVEL_CONTROL_API = 7;
+export const PRINT_REFERENCE_CONTROL_API = 8;
 
 export function opening(wall, { side, top } = METRICS) {
   const width = wall.span * (1 - 2 * side);
@@ -98,8 +99,8 @@ export function clipStrokes(strokes, box) {
   return result;
 }
 
-export function drawingHome(box) {
-  return [(box.left + box.right) / 2, box.top + METRICS.homeY];
+export function drawingHome(box, homeY = METRICS.homeY) {
+  return [(box.left + box.right) / 2, box.top + homeY];
 }
 
 export function travelMoves(strokes, home) {
@@ -261,7 +262,8 @@ export function estimateRunSeconds({ motorMm, penTransitions, travelLegs = [] },
   let seconds = motorMm * stepsPerMm / speed + penTransitions * PEN_TRANSITION_SECONDS;
   if (travel?.enabled) {
     for (const leg of travelLegs) {
-      const peak = Math.min(travel.speed, Math.sqrt(travel.acceleration * leg.length));
+      const rampPeak = Math.sqrt(travel.acceleration * leg.length);
+      const peak = travel.useMotorLimit ? rampPeak : Math.min(travel.speed, rampPeak);
       const rampTime = peak / travel.acceleration;
       const cruiseDistance = Math.max(0, leg.length - peak * rampTime);
       const planned = 2 * rampTime + cruiseDistance / peak;

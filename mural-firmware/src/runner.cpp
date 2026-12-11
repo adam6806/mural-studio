@@ -206,6 +206,7 @@ Task *Runner::getNextTask()
         } else {
             openedFile.close();
             publish(startPosition, true);
+            if (movement->hasEstimatedPrintHome()) return nullptr;
             strlcpy(completedJob, current.job, sizeof(completedJob));
             completionFlag = completionMagic;
             delay(200);
@@ -240,7 +241,7 @@ bool Runner::run()
     }
 
     const bool taskDone = currentTask->isDone();
-    if (current.travelTest) {
+    if (currentTask->name() == InterpolatingMovementTask::NAME) {
         current.motorLimitReached |= static_cast<InterpolatingMovementTask*>(currentTask)->reachedMotorLimit();
     }
     if (taskDone)

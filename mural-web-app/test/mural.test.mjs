@@ -103,13 +103,15 @@ async function listen(t, service) {
 test('accelerated travel is passed at print start and Stop targets only the active job', async t => {
   let activeJob;
   let status = 'idle';
+  let controlApi = 7;
   const requests = [];
   const host = await listen(t, createServer(async (request, response) => {
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
     const fields = new URLSearchParams(Buffer.concat(chunks).toString());
     requests.push([request.url, Object.fromEntries(fields)]);
-    if (request.url === '/getState') response.end(JSON.stringify({ phase: 'BeginDrawing', controlApi: 7 }));
+    if (request.url === '/getState') response.end(JSON.stringify({ phase: 'BeginDrawing', controlApi }));
+    else if (request.url === '/use45DegreePrintHome') response.end(JSON.stringify({ phase: 'PenCalibration', homeY: 387.5, controlApi }));
     else if (request.url === '/run') {
       activeJob = fields.get('job');
       status = 'drawing';
@@ -135,6 +137,14 @@ test('accelerated travel is passed at print start and Stop targets only the acti
   assert.equal(status, 'drawing');
   assert.deepEqual(await (await api('stop-print', { job })).json(), { accepted: true });
   assert.equal((await (await api('print-progress')).json()).state, 'stopped');
+
+  assert.equal((await api('home-45', { drop: 1550 })).status, 400);
+  assert(!requests.some(([path]) => path === '/use45DegreePrintHome'));
+  controlApi = 8;
+  assert.equal((await (await api('home-45', { drop: 1550 })).json()).homeY, 387.5);
+  assert.deepEqual(requests.at(-1), ['/use45DegreePrintHome', { drop: '1550' }]);
+  assert.equal((await api('start', { job, speed: 650, travel: { ...travel, useMotorLimit: true } })).status, 200);
+  assert.deepEqual(requests.at(-1), ['/run', { job, speed: '650', travelMotorRate: '2000', travelAcceleration: '25' }]);
 });
 
 test('the local app uploads a complete job and coordinates print phases over HTTP', async t => {

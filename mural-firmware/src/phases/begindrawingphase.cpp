@@ -30,7 +30,13 @@ void BeginDrawingPhase::run(AsyncWebServerRequest *request) {
         }
     }
     TravelSettings travel;
-    if (request->hasParam("travelSpeed", true) || request->hasParam("travelAcceleration", true)) {
+    const bool hasMotorRate = request->hasParam("travelMotorRate", true);
+    if (hasMotorRate || request->hasParam("travelSpeed", true) || request->hasParam("travelAcceleration", true)) {
+        if (hasMotorRate && (request->hasParam("travelSpeed", true) || request->arg("travelMotorRate") != String(moveSpeedSteps))) {
+            request->send(400, "text/plain", "Use the firmware motor speed limit or choose a wall speed");
+            return;
+        }
+        travel.useMotorSpeedLimit = hasMotorRate;
         travel.speed = travelParameter(request, "travelSpeed");
         travel.acceleration = travelParameter(request, "travelAcceleration");
         if (!travel.enabled()) {
