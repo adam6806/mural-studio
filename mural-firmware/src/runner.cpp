@@ -1,0 +1,213 @@
+#include "runner.h"
+#include "tasks/movementtask.h"
+#include "tasks/interpolatingmovementtask.h"
+#include "tasks/pentask.h"
+#include "pen.h"
+#include "display.h"
+#include "SD.h"
+#include "esp_system.h"
+using namespace std;
+
+namespace {
+constexpr uint32_t completionMagic = 0x4D50524E;
+RTC_NOINIT_ATTR uint32_t completionFlag;
+RTC_NOINIT_ATTR char completedJob[37];
+}
+
+Runner::Runner(Movement *movement, Pen *pen, Display *display) {
+    this->movement = movement;
+    this->pen = pen;
+    this->display = display;
+    if (esp_reset_reason() == ESP_RST_SW && completionFlag == completionMagic) {
+        memcpy(published.job, completedJob, sizeof(published.job));
+        published.complete = true;
+        published.percent = 100;
+    } else {
+        completionFlag = 0;
+    }
+}
+
+Runner::PrintStatus Runner::printStatus() {
+    portENTER_CRITICAL(&statusLock);
+    PrintStatus result = published;
+    portEXIT_CRITICAL(&statusLock);
+    return result;
+}
+
+void Runner::publish(Movement::Point point, bool final) {
+    const double traveled = Movement::distanceBetweenPoints(startPosition, point);
+    const double planned = Movement::distanceBetweenPoints(startPosition, targetPosition);
+    if (planned > 0) current.fraction = min(1.0, traveled / planned);
+    current.percent = final ? 100 : totalDistance > 0 ? min(99.9, (distanceSoFar + traveled) / totalDistance * 100) : 0;
+    current.x = point.x;
+    current.y = point.y;
+    current.complete = final;
+    portENTER_CRITICAL(&statusLock);
+    published = current;
+    portEXIT_CRITICAL(&statusLock);
+    lastUpdate = millis();
+}
+
+void Runner::initTaskProvider() {
+    openedFile = SD.open("/commands");
+    if (!openedFile || !openedFile.available()) {
+        Serial.println("Failed to open file");
+        throw std::invalid_argument("No File");
+    }
+
+    auto line = openedFile.readStringUntil('\n');
+    if (line.charAt(0) == 'd') {
+        totalDistance = line.substring(1, line.length() - 1).toDouble();
+    } else {
+        Serial.println("Bad file - no distance");
+        throw std::invalid_argument("bad file");
+    }
+
+    auto heightLine = openedFile.readStringUntil('\n');
+    if (heightLine.charAt(0) == 'h') {
+        auto height = heightLine.substring(1, heightLine.length() - 1).toDouble();
+        // we actually dont need it, just validating
+    } else {
+        Serial.println("Bad file - no height");
+        throw std::invalid_argument("bad file");
+    }
+
+    Serial.println("Total distance to travel: " + String(totalDistance));
+
+    distanceSoFar = 0;
+    progress = -1; // so 0% appears right away
+    startPosition = movement->getCoordinates();
+    targetPosition = startPosition;
+    sequenceIx = 0;
+
+    auto homeCoordinates = movement->getHomeCoordinates();
+    finishingSequence[0] = new InterpolatingMovementTask(movement, homeCoordinates, speed);
+}
+
+bool Runner::start(int speed, const char* job) {
+    if (running.exchange(true)) return false;
+    this->speed = speed;
+    // The drawing loop runs on another core. Publish the task before allowing it to run.
+    current = {};
+    completionFlag = 0;
+    strlcpy(current.job, job, sizeof(current.job));
+    try {
+        initTaskProvider();
+        currentTask = getNextTask();
+        publish(startPosition);
+        currentTask->startRunning();
+        started.store(true);
+    } catch (const std::exception& error) {
+        openedFile.close();
+        Serial.println(error.what());
+        running.store(false);
+        return false;
+    }
+    return true;
+}
+
+Task *Runner::getNextTask()
+{
+    if (openedFile.available())
+    {
+        auto line = openedFile.readStringUntil('\n');
+        if (line.charAt(0) == 'p')
+        {
+            if (line.charAt(1) == '1')
+            {
+                current.penDown = true;
+                //Serial.println("Pen down");
+                return new PenTask(false, pen);
+            }
+            else
+            {
+                current.penDown = false;
+                //Serial.println("Pen up");
+                return new PenTask(true, pen);
+            }
+        }
+        else
+        {
+            auto x = line.substring(0, line.indexOf(" ")).toDouble();
+            auto y = line.substring(line.indexOf(" ") + 1).toDouble();
+            targetPosition = Movement::Point(x, y);
+            ++current.move;
+            current.fraction = 0;
+            return new InterpolatingMovementTask(movement, targetPosition, speed);
+        }
+    }
+    else
+    {
+        if (sequenceIx < (end(finishingSequence) - begin(finishingSequence))) {
+            auto currentIx = sequenceIx;
+            sequenceIx = sequenceIx + 1;
+            targetPosition = movement->getHomeCoordinates();
+            ++current.move;
+            current.fraction = 0;
+            return finishingSequence[currentIx];
+        } else {
+            openedFile.close();
+            publish(startPosition, true);
+            strlcpy(completedJob, current.job, sizeof(completedJob));
+            completionFlag = completionMagic;
+            delay(200);
+            ESP.restart();
+            // unreachable
+            return NULL;
+        }
+    }
+}
+
+void Runner::run()
+{
+    if (!started.load())
+    {
+        return;
+    }
+
+    if (currentTask->isDone())
+    {
+        if (currentTask->name() == InterpolatingMovementTask::NAME) {
+            current.fraction = 1;
+            auto distanceCovered = Movement::distanceBetweenPoints(startPosition, targetPosition);
+            distanceSoFar += distanceCovered;
+            startPosition = targetPosition;
+            auto newProgress = totalDistance > 0 ? int(floor(distanceSoFar / totalDistance * 100)) : 0;
+            if (newProgress > 100) {
+                newProgress = 100;
+            }
+            if (progress != newProgress) {
+                Serial.println("Progress: " + String(newProgress));
+                progress = newProgress;
+                display->showDrawing(progress);
+            }
+        }
+        delete currentTask;
+        currentTask = getNextTask();
+        if (currentTask != NULL)
+        {
+            if (millis() - lastUpdate >= 100) publish(startPosition);
+            currentTask->startRunning();
+        }
+        else
+        {
+            started.store(false);
+            running.store(false);
+        }
+    } else if (millis() - lastUpdate >= 100 && currentTask->name() == InterpolatingMovementTask::NAME) {
+        publish(static_cast<InterpolatingMovementTask*>(currentTask)->reachedPoint());
+    }
+}
+
+void Runner::dryRun() {
+    initTaskProvider();
+    auto task = getNextTask();
+    auto index = 1;
+    while (task != NULL) {
+        //Serial.println(String(index));
+        index = index + 1;
+        delete task;
+        task = getNextTask();
+    }
+    Serial.println("All done");
+}

@@ -1,0 +1,5 @@
+.pio/
+data/
+dist/
+.ota-password
+src/ota_secrets.h
