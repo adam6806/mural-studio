@@ -92,6 +92,7 @@ void PhaseManager::respondWithState(AsyncWebServerRequest *request) {
     root["safeYFraction"] = safeYFraction;
     root["homeX"] = homePosition.x;
     root["homeY"] = homePosition.y;
+    if (topDistance > pulleyAxisDistance) root["home45Y"] = movement->estimated45DegreePosition(topDistance).y;
     root["freeKb"] = cachedFreeKb;
     root["wifiFirmwareUpdate"] = true;
     root["controlApi"] = 8;

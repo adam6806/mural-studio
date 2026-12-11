@@ -118,7 +118,7 @@ public:
     bool hasPrintReference() { return hasStartedHoming() || estimatedPrintHome; }
     bool hasEstimatedPrintHome() const { return estimatedPrintHome; }
     bool use45DegreePrintHome(double bottomFromPins);
-    static Point estimated45DegreePosition(int span);
+    Point estimated45DegreePosition(int span) const;
     bool positionKnown() const;
     void clearSetup();
     void invalidatePosition();

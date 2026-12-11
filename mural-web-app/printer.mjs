@@ -573,7 +573,9 @@ export function printProject(project, drawing) {
   const wizard = modalSignal();
 
   function page() {
-    const canUse45DegreePosition = state?.controlApi >= PRINT_REFERENCE_CONTROL_API && project.wall.drop >= project.wall.span / 2;
+    const estimatedHomeY = state?.home45Y ?? project.wall.span / 2 - box.top;
+    const canUse45DegreePosition = state?.controlApi >= PRINT_REFERENCE_CONTROL_API &&
+      estimatedHomeY >= 0 && box.top + estimatedHomeY <= box.bottom;
     const needsMotorLimitUpdate = project.travel?.enabled && project.travel.useMotorLimit && !(state?.controlApi >= PRINT_REFERENCE_CONTROL_API);
     const sections = [
       `<p>Confirm the wall for this drawing. The saved pin spacing and drawing job will be sent to the bot.</p>

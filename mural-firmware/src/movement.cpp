@@ -125,14 +125,18 @@ void Movement::setEstimatedPosition(double x, double y) {
     estimatedPrintHome = false;
 }
 
-Movement::Point Movement::estimated45DegreePosition(int span) {
-    return Point(span * (0.5 - safeXFraction), span * (0.5 - safeYFraction));
+Movement::Point Movement::estimated45DegreePosition(int span) const {
+    const double halfSpan = span / 2.0;
+    // At center the belt's rise equals its horizontal run from the pulley tangent to the pin.
+    const double penDrop = halfSpan - d_t / 2.0 + d_p;
+    return Point(halfSpan - span * safeXFraction, penDrop - span * safeYFraction);
 }
 
 bool Movement::use45DegreePrintHome(double bottomFromPins) {
     if (topDistance <= pulleyAxisDistance || !std::isfinite(bottomFromPins) ||
-        bottomFromPins < topDistance * 0.5 || bottomFromPins > 100000 || isMoving()) return false;
+        bottomFromPins > 100000 || isMoving()) return false;
     const auto point = estimated45DegreePosition(topDistance);
+    if (point.y < 0 || point.y + minSafeY > bottomFromPins) return false;
     setEstimatedPosition(point.x, point.y);
     estimatedPrintHome = true;
     return true;
