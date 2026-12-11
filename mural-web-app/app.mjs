@@ -573,6 +573,7 @@ function refreshPreviewStats() {
 
 function readTravelSettings() {
   return { enabled: byId('accelerated-travel').checked, useMotorLimit: byId('travel-motor-limit').checked, speed: byId('travel-speed').valueAsNumber,
+    minMotorRate: byId('travel-min-rate').valueAsNumber, maxMotorRate: byId('travel-max-rate').valueAsNumber,
     acceleration: byId('travel-acceleration').valueAsNumber };
 }
 
@@ -583,6 +584,7 @@ function bindTravelSettings() {
   const fields = byId('travel-settings');
   enable.checked = saved.enabled;
   motorLimit.checked = saved.useMotorLimit;
+  byId('travel-motor-limit-label').hidden = saved.useMotorLimit;
   fields.hidden = !enable.checked;
   const save = () => {
     project.travel = readTravelSettings();
@@ -603,6 +605,31 @@ function bindTravelSettings() {
     input.addEventListener('input', () => { update(); refreshPreviewStats(); });
     input.addEventListener('change', save);
   }
+  const draw = byId('speed');
+  const minRate = byId('travel-min-rate');
+  const maxRate = byId('travel-max-rate');
+  minRate.min = draw.value;
+  minRate.max = maxRate.max = TRAVEL_LIMITS.motorRate;
+  minRate.value = saved.minMotorRate || draw.value;
+  maxRate.min = minRate.value;
+  maxRate.value = saved.maxMotorRate;
+  const updateMotorRates = () => {
+    // Preserve the ordering between drawing speed and both travel speeds.
+    minRate.min = draw.value;
+    maxRate.min = minRate.value;
+    for (const input of [minRate, maxRate]) {
+      const label = `${input.value} steps/s`;
+      byId(`${input.id}-value`).value = label;
+      input.setAttribute('aria-valuetext', label);
+    }
+    refreshPreviewStats();
+  };
+  updateMotorRates();
+  for (const input of [minRate, maxRate]) {
+    input.addEventListener('input', updateMotorRates);
+    input.addEventListener('change', save);
+  }
+  draw.addEventListener('input', updateMotorRates);
   const updateMotorLimit = () => { byId('travel-speed').closest('label').hidden = motorLimit.checked; };
   updateMotorLimit();
   motorLimit.addEventListener('change', () => { updateMotorLimit(); save(); });
@@ -754,9 +781,12 @@ async function editProject(id, token) {
     input.value = project[key];
     input.addEventListener('input', () => {
       output.value = `${input.value}${key === 'speed' ? ' steps/s' : ' mm'}`;
-      if (key === 'speed') refreshPreviewStats();
     });
-    input.addEventListener('change', () => { project[key] = input.valueAsNumber; changed({ geometry: key !== 'speed' }); });
+    input.addEventListener('change', () => {
+      project[key] = input.valueAsNumber;
+      if (key === 'speed' && project.travel) project.travel = readTravelSettings();
+      changed({ geometry: key !== 'speed' });
+    });
   }
   bindTravelSettings();
   byId('finalize').addEventListener('click', async () => {

@@ -25,7 +25,6 @@ void InterpolatingMovementTask::startRunning() {
     Serial.printf("Starting the move to %.1f, %.1f\n", target.x, target.y);
     position = movement->getCoordinates();
     length = Movement::distanceBetweenPoints(position, target);
-    profile = TravelProfile(length, travel);
     advance();
 }
 
@@ -45,13 +44,11 @@ bool InterpolatingMovementTask::isDone() {
 
 void InterpolatingMovementTask::advance() {
     const auto next = getNextIncrement(position, target);
-    if (!profile.active()) {
+    if (!travel.enabled() || length <= 0) {
         movement->beginLinearTravel(next.x, next.y, speed);
         return;
     }
     const double from = length - Movement::distanceBetweenPoints(position, target);
     const double to = length - Movement::distanceBetweenPoints(next, target);
-    const float seconds = profile.timeAt(to) - profile.timeAt(from);
-    const float plannedTime = movement->beginLinearTravel(next.x, next.y, moveSpeedSteps, seconds);
-    motorLimitReached |= plannedTime > seconds;
+    motorLimitReached |= movement->beginAcceleratedTravel(next, speed, travel, length, from, to);
 }

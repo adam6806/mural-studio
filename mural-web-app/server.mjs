@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { opening, TRAVEL_LIMITS, TRAVEL_CONTROL_API, PRINT_REFERENCE_CONTROL_API } from './drawing.mjs';
+import { opening, TRAVEL_LIMITS, TRAVEL_CONTROL_API, PRINT_REFERENCE_CONTROL_API, TRAVEL_RATE_CONTROL_API } from './drawing.mjs';
 
 const directory = new URL('./', import.meta.url);
 const configuredBotAddress = (await readFile(new URL('.mural-bot-address', directory), 'utf8').catch(error => {
@@ -437,10 +437,18 @@ export function server() {
             const { speed, acceleration } = TRAVEL_LIMITS;
             fields.travelAcceleration = number(data.travel.acceleration, acceleration.min, acceleration.max, 'travel acceleration');
             const useMotorLimit = data.travel.useMotorLimit === true;
-            if (useMotorLimit) fields.travelMotorRate = TRAVEL_LIMITS.motorRate;
-            else fields.travelSpeed = number(data.travel.speed, speed.min, speed.max, 'top travel speed');
-            const requiredApi = useMotorLimit ? PRINT_REFERENCE_CONTROL_API : TRAVEL_CONTROL_API;
+            const hasRateBounds = data.travel.minMotorRate !== undefined || data.travel.maxMotorRate !== undefined;
+            if (hasRateBounds) {
+              fields.travelMinMotorRate = number(data.travel.minMotorRate, fields.speed, TRAVEL_LIMITS.motorRate, 'minimum pen-up speed');
+              fields.travelMaxMotorRate = number(data.travel.maxMotorRate, fields.travelMinMotorRate, TRAVEL_LIMITS.motorRate, 'maximum pen-up speed');
+              if (!Number.isInteger(fields.travelMinMotorRate) || !Number.isInteger(fields.travelMaxMotorRate)) {
+                throw new Error('Use whole steps per second for pen-up speeds.');
+              }
+            } else if (useMotorLimit) fields.travelMotorRate = TRAVEL_LIMITS.motorRate;
+            if (!useMotorLimit) fields.travelSpeed = number(data.travel.speed, speed.min, speed.max, 'top travel speed');
+            const requiredApi = hasRateBounds ? TRAVEL_RATE_CONTROL_API : useMotorLimit ? PRINT_REFERENCE_CONTROL_API : TRAVEL_CONTROL_API;
             if (bot.controlApi < requiredApi && !((await state(bot)).controlApi >= requiredApi)) {
+              if (hasRateBounds) throw new Error('Update the firmware to set minimum and maximum pen-up speeds.');
               if (useMotorLimit) throw new Error('This firmware requires a wall speed for accelerated travel.');
               throw new Error('This firmware uses drawing speed for pen-up travel.');
             }

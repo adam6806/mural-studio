@@ -11,7 +11,6 @@ class InterpolatingMovementTask : public Task {
     Movement::Point position;
     int speed;
     TravelSettings travel;
-    TravelProfile profile;
     double length = 0;
     bool motorLimitReached = false;
     void advance();

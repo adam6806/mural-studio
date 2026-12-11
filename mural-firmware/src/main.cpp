@@ -61,7 +61,7 @@ void handleUpload(AsyncWebServerRequest *request, String filename, size_t index,
 
 void handleGetState(AsyncWebServerRequest *request) {
     if (runner->isRunning()) {
-        request->send(200, "application/json", "{\"phase\":\"Drawing\",\"controlApi\":8}");
+        request->send(200, "application/json", "{\"phase\":\"Drawing\",\"controlApi\":9}");
         return;
     }
     phaseManager->respondWithState(request);

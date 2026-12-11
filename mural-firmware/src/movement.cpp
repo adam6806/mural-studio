@@ -1,4 +1,5 @@
 #include "movement.h"
+#include "travel_profile.h"
 #include "display.h"
 #include "shiftregister.h"
 #include <stdexcept>
@@ -458,26 +459,50 @@ Movement::Lengths Movement::getBeltLengths(const double x, const double y) {
     return {static_cast<int>(leftLegSteps), static_cast<int>(rightLegSteps)};
 }
 
-float Movement::beginLinearTravel(double x, double y, int speed, float minimumDuration)
+Movement::PlannedTravel Movement::prepareLinearTravel(Point target)
 {
     if (topDistance == -1 || !homed) {
         Serial.println("Not ready");
         throw std::invalid_argument("not ready");
     }
 
-    if (x < 0 || (x - 1) > width)
+    if (target.x < 0 || (target.x - 1) > width)
     {
         Serial.println("Invalid x");
         throw std::invalid_argument("Invalid x");
     }
 
-    if (y < 0)
+    if (target.y < 0)
     {
         Serial.println("Invalid y");
         throw std::invalid_argument("Invalid y");
     }
 
-    return beginPlannedTravel(planTravel(Point(x, y)), speed, minimumDuration);
+    return planTravel(target);
+}
+
+float Movement::beginLinearTravel(double x, double y, int speed) {
+    const auto plan = prepareLinearTravel(Point(x, y));
+    return beginPlannedTravel(plan, travelStepDeltas(plan), speed, 0);
+}
+
+bool Movement::beginAcceleratedTravel(Point target, int drawingRate, const TravelSettings& travel,
+                                     double length, double from, double to) {
+    const auto plan = prepareLinearTravel(target);
+    const auto deltas = travelStepDeltas(plan);
+    const int largestDelta = std::max(deltas.left, deltas.right);
+    const int maxRate = travel.maxMotorRate ? travel.maxMotorRate : moveSpeedSteps;
+    const int minRate = std::min(maxRate, std::max(drawingRate, travel.minMotorRate));
+    if (!largestDelta || to <= from) {
+        beginPlannedTravel(plan, deltas, minRate, 0);
+        return false;
+    }
+    const float floorTime = largestDelta / static_cast<float>(minRate);
+    // Convert the dominant belt's step rate into a wall speed for this segment.
+    const TravelProfile profile(length, travel, (to - from) / floorTime);
+    const float rampTime = profile.timeAt(to) - profile.timeAt(from);
+    const float duration = beginPlannedTravel(plan, deltas, maxRate, std::min(rampTime, floorTime));
+    return duration == largestDelta / static_cast<float>(maxRate);
 }
 
 Movement::PlannedTravel Movement::planTravel(Point target) {
@@ -522,12 +547,17 @@ Movement::Point Movement::endJog(Point origin, const PlannedTravel& plan, long l
     return Point(X, Y);
 }
 
-float Movement::beginPlannedTravel(const PlannedTravel& plan, int speed, float minimumDuration) {
+Movement::Lengths Movement::travelStepDeltas(const PlannedTravel& plan) {
+    return {int(abs(abs(leftMotor->currentPosition()) - plan.left)),
+            int(abs(abs(rightMotor->currentPosition()) - plan.right))};
+}
+
+float Movement::beginPlannedTravel(const PlannedTravel& plan, Lengths deltas, int speed, float minimumDuration) {
     const auto leftLegSteps = plan.left;
     const auto rightLegSteps = plan.right;
 
-    auto deltaLeft = int(abs(abs(leftMotor->currentPosition()) - leftLegSteps));
-    auto deltaRight = int(abs(abs(rightMotor->currentPosition()) - rightLegSteps));
+    const int deltaLeft = deltas.left;
+    const int deltaRight = deltas.right;
     X = plan.target.x;
     Y = plan.target.y;
     if (deltaLeft == 0 && deltaRight == 0) return 0;

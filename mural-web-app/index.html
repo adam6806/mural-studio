@@ -50,9 +50,11 @@
           <label class="field" for="speed">Drawing speed <output id="speed-value" aria-hidden="true"></output><input id="speed" type="range" min="300" max="2000" step="50" value="650"></label>
           <label class="check-field"><input id="accelerated-travel" type="checkbox"> Accelerated pen-up travel</label>
           <div id="travel-settings" hidden>
-            <label class="check-field"><input id="travel-motor-limit" type="checkbox"> Use motor speed limit for pen-up travel</label>
-            <label class="field" for="travel-speed">Top travel speed <output id="travel-speed-value" aria-hidden="true"></output><input id="travel-speed" type="range" step="1"></label>
+            <label class="field" for="travel-min-rate">Minimum pen-up speed <output id="travel-min-rate-value" aria-hidden="true"></output><input id="travel-min-rate" type="range" step="50"></label>
+            <label class="field" for="travel-max-rate">Maximum pen-up speed <output id="travel-max-rate-value" aria-hidden="true"></output><input id="travel-max-rate" type="range" step="50"></label>
             <label class="field" for="travel-acceleration">Travel acceleration <output id="travel-acceleration-value" aria-hidden="true"></output><input id="travel-acceleration" type="range" step="1"></label>
+            <label class="check-field" id="travel-motor-limit-label" hidden><input id="travel-motor-limit" type="checkbox"> Use motor limits only</label>
+            <label class="field" for="travel-speed" hidden>Wall speed limit <output id="travel-speed-value" aria-hidden="true"></output><input id="travel-speed" type="range" step="1"></label>
           </div>
           <div class="panel-section"><p id="drawing-summary" class="muted">Open Pen preview to generate the drawing.</p>
             <dl id="preview-stats" class="preview-stats" hidden>

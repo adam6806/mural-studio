@@ -7,6 +7,8 @@ struct TravelSettings {
     double speed = 0;         // mm/s along the wall
     double acceleration = 0;  // mm/s² along the wall
     bool useMotorSpeedLimit = false;
+    int minMotorRate = 0;
+    int maxMotorRate = 0;
 
     bool enabled() const {
         return (useMotorSpeedLimit || (speed >= 5 && speed <= 40)) &&
@@ -14,35 +16,37 @@ struct TravelSettings {
     }
 };
 
-// A rest-to-rest profile for an entire pen-up line, including the brake ramp.
+// A profile for an entire pen-up line that starts and ends at the local speed floor.
 class TravelProfile {
     double length = 0;
     double acceleration = 0;
+    double floorSpeed = 0;
     double peak = 0;
     double rampDistance = 0;
     double rampTime = 0;
     double total = 0;
 
 public:
-    TravelProfile() = default;
-
-    TravelProfile(double length, const TravelSettings& settings) : length(length), acceleration(settings.acceleration) {
-        if (length <= 0 || !settings.enabled()) return;
-        const double rampPeak = std::sqrt(acceleration * length);
+    TravelProfile(double length, const TravelSettings& settings, double floorSpeed)
+        : length(length), acceleration(settings.acceleration), floorSpeed(floorSpeed) {
+        const double rampPeak = std::sqrt(floorSpeed * floorSpeed + acceleration * length);
         // In a motor-limit sweep, the belt step rate caps each segment downstream.
-        peak = settings.useMotorSpeedLimit ? rampPeak : std::min(settings.speed, rampPeak);
-        rampTime = peak / acceleration;
-        rampDistance = peak * rampTime / 2;
+        peak = settings.useMotorSpeedLimit ? rampPeak : std::max(floorSpeed, std::min(settings.speed, rampPeak));
+        rampTime = (peak - floorSpeed) / acceleration;
+        rampDistance = (floorSpeed + peak) * rampTime / 2;
         total = 2 * rampTime + std::max(0.0, length - 2 * rampDistance) / peak;
     }
 
-    bool active() const { return peak > 0; }
-
     double timeAt(double distance) const {
-        if (!active() || distance <= 0) return 0;
+        if (distance <= 0) return 0;
         if (distance >= length) return total;
-        if (distance <= rampDistance) return std::sqrt(2 * distance / acceleration);
-        if (distance >= length - rampDistance) return total - std::sqrt(2 * (length - distance) / acceleration);
+        if (distance <= rampDistance) return rampTimeAt(distance);
+        if (distance >= length - rampDistance) return total - rampTimeAt(length - distance);
         return rampTime + (distance - rampDistance) / peak;
+    }
+
+private:
+    double rampTimeAt(double distance) const {
+        return 2 * distance / (floorSpeed + std::sqrt(floorSpeed * floorSpeed + 2 * acceleration * distance));
     }
 };

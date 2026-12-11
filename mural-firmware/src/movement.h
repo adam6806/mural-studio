@@ -7,6 +7,7 @@
 #include "jog_clock.h"
 #include "board.h"
 #include "Preferences.h"
+struct TravelSettings;
 #if MURAL_HAS_TMC_UART
 #include "TMCStepper.h"
 #endif
@@ -135,7 +136,9 @@ public:
     int extendToHome();
     void runSteppers();
     void haltPrintMotion();
-    float beginLinearTravel(double x, double y, int speed, float minimumDuration = 0);
+    float beginLinearTravel(double x, double y, int speed);
+    bool beginAcceleratedTravel(Point target, int drawingRate, const TravelSettings& travel,
+                               double length, double from, double to);
     PlannedTravel planTravel(Point target);
     void startJog();
     void beginJogSegment(const PlannedTravel& plan);
@@ -151,7 +154,9 @@ public:
     void disableMotors();
 
 private:
-    float beginPlannedTravel(const PlannedTravel& plan, int speed, float minimumDuration);
+    PlannedTravel prepareLinearTravel(Point target);
+    Lengths travelStepDeltas(const PlannedTravel& plan);
+    float beginPlannedTravel(const PlannedTravel& plan, Lengths deltas, int speed, float minimumDuration);
 };
 
 #endif

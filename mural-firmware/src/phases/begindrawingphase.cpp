@@ -31,12 +31,25 @@ void BeginDrawingPhase::run(AsyncWebServerRequest *request) {
     }
     TravelSettings travel;
     const bool hasMotorRate = request->hasParam("travelMotorRate", true);
-    if (hasMotorRate || request->hasParam("travelSpeed", true) || request->hasParam("travelAcceleration", true)) {
-        if (hasMotorRate && (request->hasParam("travelSpeed", true) || request->arg("travelMotorRate") != String(moveSpeedSteps))) {
+    const bool hasWallSpeed = request->hasParam("travelSpeed", true);
+    const bool hasRateBounds = request->hasParam("travelMinMotorRate", true) || request->hasParam("travelMaxMotorRate", true);
+    if (hasMotorRate || hasWallSpeed || hasRateBounds || request->hasParam("travelAcceleration", true)) {
+        if (hasMotorRate && (hasWallSpeed || hasRateBounds || request->arg("travelMotorRate") != String(moveSpeedSteps))) {
             request->send(400, "text/plain", "Use the firmware motor speed limit or choose a wall speed");
             return;
         }
-        travel.useMotorSpeedLimit = hasMotorRate;
+        if (hasRateBounds) {
+            const double minRate = travelParameter(request, "travelMinMotorRate");
+            const double maxRate = travelParameter(request, "travelMaxMotorRate");
+            if (!std::isfinite(minRate) || !std::isfinite(maxRate) || minRate != floor(minRate) || maxRate != floor(maxRate) ||
+                minRate < std::min(speed, moveSpeedSteps) || maxRate < minRate || maxRate > moveSpeedSteps) {
+                request->send(400, "text/plain", "Set pen-up speeds between drawing speed and the motor limit");
+                return;
+            }
+            travel.minMotorRate = static_cast<int>(minRate);
+            travel.maxMotorRate = static_cast<int>(maxRate);
+        }
+        travel.useMotorSpeedLimit = hasMotorRate || (hasRateBounds && !hasWallSpeed);
         travel.speed = travelParameter(request, "travelSpeed");
         travel.acceleration = travelParameter(request, "travelAcceleration");
         if (!travel.enabled()) {

@@ -4,10 +4,11 @@ const DEFAULT_PULLEY_DIAMETER = 10.14926;
 // The print wizard defaults to 70° down, and the firmware defaults to 90° up.
 const PEN_TRANSITION_SECONDS = 20 / 90 + 0.2;
 
-export const DEFAULT_TRAVEL = { enabled: false, useMotorLimit: false, speed: 22, acceleration: 25 };
+export const DEFAULT_TRAVEL = { enabled: false, useMotorLimit: true, speed: 22, acceleration: 25, minMotorRate: 0, maxMotorRate: 2000 };
 export const TRAVEL_LIMITS = { speed: { min: 5, max: 40 }, acceleration: { min: 5, max: 80 }, motorRate: 2000 };
 export const TRAVEL_CONTROL_API = 7;
 export const PRINT_REFERENCE_CONTROL_API = 8;
+export const TRAVEL_RATE_CONTROL_API = 9;
 
 export function opening(wall, { side, top } = METRICS) {
   const width = wall.span * (1 - 2 * side);
@@ -262,13 +263,18 @@ export function estimateRunSeconds({ motorMm, penTransitions, travelLegs = [] },
   let seconds = motorMm * stepsPerMm / speed + penTransitions * PEN_TRANSITION_SECONDS;
   if (travel?.enabled) {
     for (const leg of travelLegs) {
-      const rampPeak = Math.sqrt(travel.acceleration * leg.length);
-      const peak = travel.useMotorLimit ? rampPeak : Math.min(travel.speed, rampPeak);
-      const rampTime = peak / travel.acceleration;
-      const cruiseDistance = Math.max(0, leg.length - peak * rampTime);
-      const planned = 2 * rampTime + cruiseDistance / peak;
       const motorSteps = leg.motorMm * stepsPerMm;
-      seconds += Math.max(planned, motorSteps / TRAVEL_LIMITS.motorRate) - motorSteps / speed;
+      if (motorSteps <= 0) continue;
+      const minRate = Math.max(speed, travel.minMotorRate || speed);
+      const maxRate = Math.max(minRate, travel.maxMotorRate || TRAVEL_LIMITS.motorRate);
+      const floorTime = motorSteps / minRate;
+      const floorSpeed = leg.length / floorTime;
+      const rampPeak = Math.sqrt(floorSpeed ** 2 + travel.acceleration * leg.length);
+      const peak = travel.useMotorLimit ? rampPeak : Math.max(floorSpeed, Math.min(travel.speed, rampPeak));
+      const rampTime = (peak - floorSpeed) / travel.acceleration;
+      const cruiseDistance = Math.max(0, leg.length - (floorSpeed + peak) * rampTime);
+      const planned = 2 * rampTime + cruiseDistance / peak;
+      seconds += Math.max(motorSteps / maxRate, Math.min(planned, floorTime)) - motorSteps / speed;
     }
   }
   return seconds;

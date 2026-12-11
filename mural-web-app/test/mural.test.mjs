@@ -43,13 +43,17 @@ test('preview distance counts clipped ink and the time estimate includes pen-up 
   assert.deepEqual(drawingMeasures([], wall), { drawMm: 0, travelMm: 0, motorMm: 0, travelLegs: [], penTransitions: 0 });
 });
 
-test('the estimate ramps short travel and cruises on longer pen-up moves', () => {
+test('the estimate respects the drawing floor and the configured pen-up speed range', () => {
   const settings = { enabled: true, speed: 20, acceleration: 10 };
-  const short = { motorMm: 10, penTransitions: 0, travelLegs: [{ length: 10, motorMm: 10 }] };
+  const short = { motorMm: 1, penTransitions: 0, travelLegs: [{ length: 1, motorMm: 1 }] };
   const long = { motorMm: 100, penTransitions: 0, travelLegs: [{ length: 100, motorMm: 100 }] };
-  assert.ok(Math.abs(estimateRunSeconds(short, 650, 10.15, settings) - 2) < 1e-8);
-  assert.ok(Math.abs(estimateRunSeconds(long, 650, 10.15, settings) - 7) < 1e-8);
-  assert.ok(estimateRunSeconds(long, 650, 10.15, { ...settings, enabled: false }) > 7);
+  const unaccelerated = estimateRunSeconds(short, 650, 10.15);
+  assert.equal(estimateRunSeconds(short, 650, 10.15, { ...settings, speed: 5 }), unaccelerated);
+  assert.ok(estimateRunSeconds(long, 650, 10.15, settings) < estimateRunSeconds(long, 650, 10.15));
+  const stepped = { ...settings, useMotorLimit: true, minMotorRate: 1000, maxMotorRate: 2000 };
+  const floorOnly = estimateRunSeconds(long, 650, 10.15, { ...stepped, maxMotorRate: 1000 });
+  assert.ok(Math.abs(floorOnly - (1600 / (Math.PI * 10.15)) * 100 / 1000) < 1e-8);
+  assert.ok(estimateRunSeconds(long, 650, 10.15, stepped) < floorOnly);
 });
 
 test('stroke routing can reverse a path and avoids the old round trip', () => {
@@ -145,6 +149,13 @@ test('accelerated travel is passed at print start and Stop targets only the acti
   assert.deepEqual(requests.at(-1), ['/use45DegreePrintHome', { drop: '1550' }]);
   assert.equal((await api('start', { job, speed: 650, travel: { ...travel, useMotorLimit: true } })).status, 200);
   assert.deepEqual(requests.at(-1), ['/run', { job, speed: '650', travelMotorRate: '2000', travelAcceleration: '25' }]);
+  const bounded = { ...travel, useMotorLimit: true, minMotorRate: 1000, maxMotorRate: 2000 };
+  assert.equal((await api('start', { job, speed: 650, travel: bounded })).status, 400);
+  controlApi = 9;
+  assert.equal((await api('start', { job, speed: 650, travel: { ...bounded, maxMotorRate: 900 } })).status, 400);
+  assert.equal((await api('start', { job, speed: 650, travel: { ...bounded, minMotorRate: 600 } })).status, 400);
+  assert.equal((await api('start', { job, speed: 650, travel: bounded })).status, 200);
+  assert.deepEqual(requests.at(-1), ['/run', { job, speed: '650', travelMinMotorRate: '1000', travelMaxMotorRate: '2000', travelAcceleration: '25' }]);
 });
 
 test('the local app uploads a complete job and coordinates print phases over HTTP', async t => {

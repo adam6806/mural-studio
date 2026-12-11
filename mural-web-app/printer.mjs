@@ -1,4 +1,4 @@
-import { opening, TRAVEL_CONTROL_API, PRINT_REFERENCE_CONTROL_API } from './drawing.mjs';
+import { opening, TRAVEL_CONTROL_API, PRINT_REFERENCE_CONTROL_API, TRAVEL_RATE_CONTROL_API } from './drawing.mjs';
 import { keyboardControls } from './keyboard.mjs';
 import { savePrint } from './storage.mjs';
 
@@ -576,6 +576,7 @@ export function printProject(project, drawing) {
     const estimatedHomeY = state?.home45Y ?? project.wall.span / 2 - box.top;
     const canUse45DegreePosition = state?.controlApi >= PRINT_REFERENCE_CONTROL_API &&
       estimatedHomeY >= 0 && box.top + estimatedHomeY <= box.bottom;
+    const needsRateUpdate = project.travel?.enabled && project.travel.minMotorRate !== undefined && !(state?.controlApi >= TRAVEL_RATE_CONTROL_API);
     const needsMotorLimitUpdate = project.travel?.enabled && project.travel.useMotorLimit && !(state?.controlApi >= PRINT_REFERENCE_CONTROL_API);
     const sections = [
       `<p>Confirm the wall for this drawing. The saved pin spacing and drawing job will be sent to the bot.</p>
@@ -593,7 +594,7 @@ export function printProject(project, drawing) {
        <div class="jog"><span>Carriage</span><button data-position="raise">Raise</button><button data-position="lower">Lower</button></div><p id="carriage-limit" class="muted" hidden>The next step down would pass the saved marker limit.</p>
        <div class="field"><label for="angle">Pen angle</label><output for="angle" id="angle-value"></output><input id="angle" type="range" min="0" max="180" step="1"></div>
        <div class="modal-actions"><button data-action="pen">Test angle</button><button class="primary" data-action="pen-ready">Confirm pen angle</button></div>`,
-      `<p>The bot is ready. It will show progress on its own display once you start the drawing.</p>${needsMotorLimitUpdate ? '<p>Update the firmware to use the motor speed limit for pen-up travel.</p>' : project.travel?.enabled && !(state?.controlApi >= TRAVEL_CONTROL_API) ? '<p>This firmware uses drawing speed for pen-up travel.</p>' : ''}
+      `<p>The bot is ready. It will show progress on its own display once you start the drawing.</p>${needsRateUpdate ? '<p>Update the firmware to set minimum and maximum pen-up speeds.</p>' : needsMotorLimitUpdate ? '<p>Update the firmware to use the motor speed limit for pen-up travel.</p>' : project.travel?.enabled && !(state?.controlApi >= TRAVEL_CONTROL_API) ? '<p>This firmware uses drawing speed for pen-up travel.</p>' : ''}
        <div class="modal-actions"><button class="primary" data-action="start">Start drawing</button></div>`,
       `<p>${previewUnavailable ? 'Studio could not save the live preview. ' : ''}The bot is drawing. You can follow progress on its display.</p><div class="modal-actions"><button class="primary" data-close>Done</button></div>`,
     ];
@@ -618,7 +619,7 @@ export function printProject(project, drawing) {
       limitCarriage(view);
     }
     const start = view.querySelector('[data-action="start"]');
-    if (start) start.disabled = startUnconfirmed || needsMotorLimitUpdate;
+    if (start) start.disabled = startUnconfirmed || needsMotorLimitUpdate || needsRateUpdate;
     if (phase === 1) {
       const next = view.querySelector('[data-action="belts-ready"]');
       const use45 = view.querySelector('[data-action="home-45"]');
