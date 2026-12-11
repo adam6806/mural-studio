@@ -105,6 +105,48 @@ test('zig-zag reverses strokes and their order on every other nonempty row', asy
   assert.ok(drawing.strokes[2][0][0] > drawing.strokes[3][0][0]);
 });
 
+test('CMYK zigzag generates angled ink passes and lifts through a white gap', async t => {
+  globalThis.Image = class { async decode() {} };
+  const canvas = { getContext() {
+    return {
+      fillRect() {},
+      drawImage() {},
+      getImageData() {
+        const data = new Uint8ClampedArray(canvas.width * canvas.height * 4).fill(255);
+        for (let y = 0; y < canvas.height; y++) {
+          for (let x = 0; x < canvas.width; x++) {
+            if (x < canvas.width * 0.4 || x > canvas.width * 0.6) {
+              data.set([200, 85, 20, 255], (y * canvas.width + x) * 4);
+            }
+          }
+        }
+        return { data };
+      },
+    };
+  } };
+  globalThis.document = { createElement: () => canvas };
+  t.after(() => { delete globalThis.document; delete globalThis.Image; });
+  const project = {
+    wall: { span: 200, drop: 170 },
+    mode: 'cmyk-zigzag',
+    spacing: 4,
+    items: [{ image: new Blob(['test image'], { type: 'image/jpeg' }), x: -60, width: 120, bottom: 0, ratio: 1 }],
+  };
+  const drawing = await generate(project);
+  assert.deepEqual(drawing.passes.map(({ code }) => code), ['Y', 'M']);
+  assert.deepEqual(drawing.commands.split('\n').filter(line => line.startsWith('c')), ['cY', 'cM']);
+  assert.ok(drawing.strokes.every(path => path.every(([x]) => x < -10) || path.every(([x]) => x > 10)));
+  assert.ok(drawing.strokes.every(path => path.every(([x, y]) => x >= -60 && x <= 60 && y >= 50 && y <= 170)));
+  const yellow = drawing.strokes.slice(0, drawing.passes[0].count);
+  const magenta = drawing.strokes.slice(drawing.passes[0].count);
+  assert.ok(yellow.some(path => path.length > 4));
+  assert.ok(magenta.some(path => Math.abs(path[0][1] - path.at(-1)[1]) > 15));
+  assert.ok(yellow.every(path => Math.abs(path[0][1] - path.at(-1)[1]) < 4));
+  const rotated = await generate({ ...project, generation: { 'cmyk-zigzag': { angle: 45 } } });
+  assert.ok(rotated.strokes.slice(0, rotated.passes[0].count).some(path =>
+    Math.abs(path[0][1] - path.at(-1)[1]) > 15));
+});
+
 test('Finitecurve inverts the artwork before adding the white wall', async t => {
   globalThis.Image = class { async decode() {} };
   globalThis.Worker = class {

@@ -719,7 +719,7 @@ function refreshEditor() {
   const generation = byId('drawing-mode');
   generation.querySelector('[value="path"]').disabled = project.items.some(item => item.image);
   generation.value = project.mode;
-  byId('line-settings').hidden = !['zigzag', 'hatch', 'cmyk'].includes(project.mode);
+  byId('line-settings').hidden = !['zigzag', 'hatch', 'cmyk', 'cmyk-zigzag'].includes(project.mode);
   refreshModeFields();
   byId('spacing-value').value = `${project.spacing} mm`;
   byId('speed-value').value = `${project.speed} steps/s`;
