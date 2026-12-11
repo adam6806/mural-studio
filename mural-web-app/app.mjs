@@ -437,6 +437,7 @@ function board() {
   const artworkLayer = svg('g', { 'clip-path': 'url(#drawing-window)' });
   if (mode === 'preview') {
     if (rendered) {
+      if (project.mode === 'cmyk-zigzag') artworkLayer.classList.add('zigzag-preview');
       const choice = byId('ink-preview').value;
       const groups = inkGroups(rendered);
       const selectedInk = groups.some(({ code }) => code === choice) ? choice : '';

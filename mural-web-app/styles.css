@@ -140,6 +140,7 @@ button.danger { color: #8c2626; border-color: #c87d7d; background: #fff1ee; }
 .pen-stroke[data-ink="M"] { stroke: #d40078; }
 .pen-stroke[data-ink="C"] { stroke: #009fda; }
 .pen-stroke[data-ink="K"] { stroke: #242424; }
+.zigzag-preview .pen-stroke { stroke-width: 1px; vector-effect: non-scaling-stroke; }
 .pen-travel { fill: none; stroke: #287fbe; stroke-width: 1px; stroke-linecap: round; stroke-linejoin: round; }
 .generation-settings { margin: 0 0 14px; }
 .generation-settings summary { color: var(--ink); padding: 5px 0; cursor: pointer; font-size: .85rem; font-weight: 650; }
