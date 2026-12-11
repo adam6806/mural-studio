@@ -52,6 +52,7 @@ void Runner::publish(Movement::Point point, bool final) {
     current.x = point.x;
     current.y = point.y;
     current.complete = final;
+    if (current.travelTest) current.elapsedMs = millis() - testStartedAt;
     portENTER_CRITICAL(&statusLock);
     published = current;
     portEXIT_CRITICAL(&statusLock);
@@ -91,21 +92,30 @@ void Runner::initTaskProvider() {
     returningHome = false;
 }
 
-bool Runner::start(int speed, const char* job, TravelSettings travel) {
+bool Runner::prepareRun(int speed, const char* job, TravelSettings travel) {
     if (running.exchange(true)) return false;
     this->speed = speed;
     this->travel = travel;
-    // The drawing loop runs on another core. Publish the task before allowing it to run.
     current = {};
     stopRequested.store(false);
     completionFlag = 0;
     strlcpy(current.job, job, sizeof(current.job));
+    return true;
+}
+
+void Runner::startFirstTask() {
+    // The drawing loop runs on another core. Publish the task before allowing it to run.
+    publish(startPosition);
+    currentTask->startRunning();
+    started.store(true);
+}
+
+bool Runner::start(int speed, const char* job, TravelSettings travel) {
+    if (!prepareRun(speed, job, travel)) return false;
     try {
         initTaskProvider();
         currentTask = getNextTask();
-        publish(startPosition);
-        currentTask->startRunning();
-        started.store(true);
+        startFirstTask();
     } catch (const std::exception& error) {
         openedFile.close();
         Serial.println(error.what());
@@ -115,8 +125,48 @@ bool Runner::start(int speed, const char* job, TravelSettings travel) {
     return true;
 }
 
+bool Runner::startTravelTest(double offset, const char* job, TravelSettings travel) {
+    if (!prepareRun(printSpeedSteps, job, travel)) return false;
+    currentTask = nullptr;
+    try {
+        testCenter = startPosition = movement->getCoordinates();
+        testOffset = offset;
+        totalDistance = 4 * offset;
+        distanceSoFar = 0;
+        progress = -1;
+        current.travelTest = true;
+        targetPosition = Movement::Point(testCenter.x - offset, testCenter.y);
+        current.move = 0;
+        currentTask = new InterpolatingMovementTask(movement, targetPosition, speed, travel);
+        testStartedAt = millis();
+        startFirstTask();
+    } catch (const std::exception& error) {
+        delete currentTask;
+        currentTask = nullptr;
+        Serial.println(error.what());
+        running.store(false);
+        return false;
+    }
+    return true;
+}
+
 Task *Runner::getNextTask()
 {
+    if (current.travelTest) {
+        if (current.move == 0) {
+            targetPosition = Movement::Point(testCenter.x + testOffset, testCenter.y);
+            testSweepStartedAt = millis();
+        } else if (current.move == 1) {
+            targetPosition = testCenter;
+            current.sweepMs = millis() - testSweepStartedAt;
+        } else {
+            publish(startPosition, true);
+            return nullptr;
+        }
+        ++current.move;
+        current.fraction = 0;
+        return new InterpolatingMovementTask(movement, targetPosition, speed, travel);
+    }
     if (openedFile.available())
     {
         auto line = openedFile.readStringUntil('\n');

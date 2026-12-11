@@ -56,6 +56,7 @@ class ManualControl {
     void home(AsyncWebServerRequest* request);
     void jog(AsyncWebServerRequest* request);
     void servo(AsyncWebServerRequest* request);
+    void travelTest(AsyncWebServerRequest* request);
 
 public:
     ManualControl(Movement& movement, Pen& pen, Runner& runner);

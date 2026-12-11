@@ -6,6 +6,7 @@ namespace {
 constexpr uint32_t holdMs = 1200;
 constexpr uint32_t markerSettleMs = 400;
 constexpr double segmentMm = 4;
+constexpr double travelTestOffsetMm = 406.4;
 
 bool expired(uint32_t deadline) {
     return static_cast<int32_t>(millis() - deadline) >= 0;
@@ -300,6 +301,40 @@ void ManualControl::servo(AsyncWebServerRequest* request) {
     accepted(request);
 }
 
+void ManualControl::travelTest(AsyncWebServerRequest* request) {
+    std::lock_guard<std::mutex> guard(mutex);
+    if (runner.isRunning() || movement.isMoving() || beltsActive() || !jogToken.isEmpty() || planning) {
+        busy(request);
+        return;
+    }
+    TravelSettings settings;
+    const String job = request->arg("job");
+    if (!parseNumber(request->arg("travelSpeed"), settings.speed) ||
+        !parseNumber(request->arg("travelAcceleration"), settings.acceleration) || !settings.enabled() ||
+        job.length() != 36 || strspn(job.c_str(), "0123456789abcdef-") != job.length()) {
+        request->send(400, "text/plain", "Choose valid travel test settings");
+        return;
+    }
+    if (!returnAvailable || wallSpan != movement.getTopDistance() || !movement.positionKnown()) {
+        request->send(409, "text/plain", "Set the 45 degree position before testing travel");
+        return;
+    }
+    const auto point = movement.getCoordinates();
+    if (Movement::distanceBetweenPoints(point, returnPoint) > 1 || pen.getAngle() != pen.getUpAngle()) {
+        request->send(409, "text/plain", "Return to the 45 degree position and raise the marker before testing");
+        return;
+    }
+    if (point.x - travelTestOffsetMm < 0 || point.x + travelTestOffsetMm > movement.getWidth() || point.y > bottom) {
+        request->send(409, "text/plain", "This wall does not have enough room for the travel test");
+        return;
+    }
+    if (!runner.startTravelTest(travelTestOffsetMm, job.c_str(), settings)) {
+        request->send(409, "text/plain", "The travel test could not start");
+        return;
+    }
+    accepted(request);
+}
+
 void ManualControl::poll() {
     std::lock_guard<std::mutex> guard(mutex);
     for (int i = 0; i < 2; i++) {
@@ -343,4 +378,5 @@ void ManualControl::registerRoutes(AsyncWebServer& server) {
     server.on("/control/home", HTTP_POST, [this](AsyncWebServerRequest* request) { home(request); });
     server.on("/control/jog", HTTP_POST, [this](AsyncWebServerRequest* request) { jog(request); });
     server.on("/control/servo", HTTP_POST, [this](AsyncWebServerRequest* request) { servo(request); });
+    server.on("/control/travelTest", HTTP_POST, [this](AsyncWebServerRequest* request) { travelTest(request); });
 }

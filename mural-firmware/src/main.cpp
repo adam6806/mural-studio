@@ -70,10 +70,11 @@ void handleGetState(AsyncWebServerRequest *request) {
 void handlePrintProgress(AsyncWebServerRequest *request) {
     const auto status = runner->printStatus();
     const char* phase = status.complete ? "complete" : status.stopped ? "stopped" : runner->isRunning() ? "drawing" : "idle";
-    char json[300];
-    snprintf(json, sizeof(json), "{\"state\":\"%s\",\"job\":\"%s\",\"move\":%d,\"fraction\":%.4f,\"x\":%.2f,\"y\":%.2f,\"percent\":%.2f,\"penDown\":%s,\"networkCore\":%d,\"motorCore\":%d,\"canStop\":true}",
+    char json[384];
+    snprintf(json, sizeof(json), "{\"state\":\"%s\",\"job\":\"%s\",\"move\":%d,\"fraction\":%.4f,\"x\":%.2f,\"y\":%.2f,\"percent\":%.2f,\"penDown\":%s,\"networkCore\":%d,\"motorCore\":%d,\"canStop\":true,\"canTestTravel\":true,\"travelTest\":%s,\"elapsedMs\":%lu,\"sweepMs\":%lu}",
         phase, status.job, status.move, status.fraction, status.x, status.y, status.percent,
-        status.penDown ? "true" : "false", xPortGetCoreID(), ARDUINO_RUNNING_CORE);
+        status.penDown ? "true" : "false", xPortGetCoreID(), ARDUINO_RUNNING_CORE, status.travelTest ? "true" : "false",
+        static_cast<unsigned long>(status.elapsedMs), static_cast<unsigned long>(status.sweepMs));
     request->send(200, "application/json", json);
 }
 

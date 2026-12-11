@@ -19,6 +19,9 @@ class Runner {
         bool penDown = false;
         bool complete = false;
         bool stopped = false;
+        bool travelTest = false;
+        uint32_t elapsedMs = 0;
+        uint32_t sweepMs = 0;
     };
     private:
     Movement *movement;
@@ -44,9 +47,16 @@ class Runner {
     int speed;
     TravelSettings travel;
     bool returningHome = false;
+    Movement::Point testCenter;
+    double testOffset = 0;
+    uint32_t testStartedAt = 0;
+    uint32_t testSweepStartedAt = 0;
+    bool prepareRun(int speed, const char* job, TravelSettings travel);
+    void startFirstTask();
     public:
     Runner(Movement *movement, Pen *pen, Display *display);
     bool start(int speed, const char* job, TravelSettings travel);
+    bool startTravelTest(double offset, const char* job, TravelSettings travel);
     bool run();
     bool requestStop(const char* job);
     bool isRunning() const { return running.load(); }
