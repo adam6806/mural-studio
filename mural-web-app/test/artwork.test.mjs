@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { generate, readArtworkFile } from '../artwork.mjs';
+import { colorZigzagSeparations, generate, readArtworkFile } from '../artwork.mjs';
 import { moveArtwork } from '../drawing.mjs';
 
 test('raster imports verify the format and keep a cloneable image and its aspect ratio', async t => {
@@ -141,10 +141,37 @@ test('CMYK zigzag generates angled ink passes and lifts through a white gap', as
   const magenta = drawing.strokes.slice(drawing.passes[0].count);
   assert.ok(yellow.some(path => path.length > 4));
   assert.ok(magenta.some(path => Math.abs(path[0][1] - path.at(-1)[1]) > 15));
-  assert.ok(yellow.every(path => Math.abs(path[0][1] - path.at(-1)[1]) < 4));
+  assert.ok(yellow.every(path => Math.abs(path[0][1] - path.at(-1)[1]) < 6));
   const rotated = await generate({ ...project, generation: { 'cmyk-zigzag': { angle: 45 } } });
   assert.ok(rotated.strokes.slice(0, rotated.passes[0].count).some(path =>
     Math.abs(path[0][1] - path.at(-1)[1]) > 15));
+});
+
+test('a single CMYK zigzag changes amplitude as the ink tone changes along the row', () => {
+  const width = 160, rows = 48;
+  const data = new Uint8ClampedArray(width * rows * 4);
+  for (let y = 0; y < rows; y++) {
+    for (let x = 0; x < width; x++) {
+      const blue = x < width / 2 ? 175 : 45;
+      data.set([255, 255, blue, 255], (y * width + x) * 4);
+    }
+  }
+  const { Y } = colorZigzagSeparations(
+    { width, rows, scale: 1, data },
+    { left: -80, right: 80, top: 0, bottom: 48, width },
+    4,
+  );
+  const row = Y.find(path =>
+    path.some(([x, y]) => x < -50 && y > 20 && y < 30) && path.some(([x]) => x > 50));
+  assert.ok(row, 'a single path should cross both parts of the tone field');
+  const peakToPeak = points => {
+    const heights = points.map(([, y]) => y);
+    return Math.max(...heights) - Math.min(...heights);
+  };
+  const light = peakToPeak(row.filter(([x]) => x < -10));
+  const dark = peakToPeak(row.filter(([x]) => x > 10));
+  assert.ok(light > 0.5);
+  assert.ok(dark > 3.5 * light);
 });
 
 test('Finitecurve inverts the artwork before adding the white wall', async t => {

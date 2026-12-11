@@ -3,21 +3,34 @@ import { frame, clipStrokes, opening, compileDrawing, drawingMeasures, drawingHo
 const infill = { key: 'infill', label: 'Infill density', min: 0, max: 4, value: 0 };
 const amplitude = { key: 'amplitude', label: 'Amplitude', min: 0, max: 10, step: 0.5, value: 0, unit: ' mm', zero: 'Auto' };
 const scanAngle = { key: 'angle', label: 'Angle', min: -90, max: 90, step: 5, value: 0, unit: '°' };
+const zigzagToneSettings = [
+  { key: 'brightness', label: 'Brightness', min: -100, max: 100, step: 5, value: 0 },
+  { key: 'contrast', label: 'Contrast', min: -100, max: 100, step: 5, value: 0 },
+  { key: 'blackPoint', label: 'Black point', min: 0, max: 90, step: 5, value: 0, unit: '%' },
+  { key: 'whitePoint', label: 'White point', min: 10, max: 100, step: 5, value: 100, unit: '%' },
+  { key: 'gamma', label: 'Gamma', min: 0.3, max: 3, step: 0.1, value: 1 },
+];
+const linkRows = { key: 'linkRows', label: 'Link nearby rows with pen down', value: false };
+// Start with PNG Test's contrast and brightness, which leave room for the wall to show through.
+const colorZigzagSettings = [
+  amplitude,
+  { ...scanAngle, label: 'Angle offset' },
+  ...zigzagToneSettings.map(setting => ({ ...setting, value:
+    setting.key === 'contrast' ? 75 : setting.key === 'brightness' ? -5 : setting.value })),
+  linkRows,
+];
+const colorZigzagDefaults = Object.fromEntries(colorZigzagSettings.map(({ key, value }) => [key, value]));
 export const generationSettings = {
   path: [infill, { key: 'flatten', label: 'Flatten overlapping filled shapes', value: false }],
   outline: [infill, { key: 'despeckle', label: 'Despeckle', min: 0, max: 200, value: 0 }],
   zigzag: [
     amplitude,
     scanAngle,
-    { key: 'brightness', label: 'Brightness', min: -100, max: 100, step: 5, value: 0 },
-    { key: 'contrast', label: 'Contrast', min: -100, max: 100, step: 5, value: 0 },
-    { key: 'blackPoint', label: 'Black point', min: 0, max: 90, step: 5, value: 0, unit: '%' },
-    { key: 'whitePoint', label: 'White point', min: 10, max: 100, step: 5, value: 100, unit: '%' },
-    { key: 'gamma', label: 'Gamma', min: 0.3, max: 3, step: 0.1, value: 1 },
+    ...zigzagToneSettings,
     { key: 'liftOnTransparent', label: 'Lift on transparent areas', value: false },
-    { key: 'linkRows', label: 'Link nearby rows with pen down', value: false },
+    linkRows,
   ],
-  'cmyk-zigzag': [amplitude, { ...scanAngle, label: 'Angle offset' }],
+  'cmyk-zigzag': colorZigzagSettings,
   finite: [
     { key: 'resolution', label: 'Resolution', min: 30, max: 100, value: 45 },
     { key: 'contrast', label: 'Contrast', min: 0, max: 100, value: 50 },
@@ -296,13 +309,10 @@ const bayer = [
   15, 7, 13, 5,
 ];
 
-function inkSampler({ width, rows, scale, data }, box, code) {
+function inkSampler({ width, data }, code) {
   const channel = code === 'C' ? 0 : code === 'M' ? 1 : 2;
   return (x, y) => {
-    const px = Math.floor((x - box.left) * scale);
-    const py = Math.floor((y - box.top) * scale);
-    if (px < 0 || px >= width || py < 0 || py >= rows) return 0;
-    const i = 4 * (py * width + px);
+    const i = 4 * (y * width + x);
     const white = Math.max(data[i], data[i + 1], data[i + 2]);
     if (code === 'K') return 1 - white / 255;
     return white ? 1 - data[i + channel] / white : 0;
@@ -310,6 +320,7 @@ function inkSampler({ width, rows, scale, data }, box, code) {
 }
 
 export function colorSeparations(pixels, box, spacing) {
+  const { width, rows, scale } = pixels;
   const pitch = Math.max(1, Math.min(20, Number(spacing) || 4));
   const height = box.bottom - box.top;
   const radius = Math.hypot(box.width, height) / 2;
@@ -321,7 +332,7 @@ export function colorSeparations(pixels, box, spacing) {
     const sine = Math.sin(angle * Math.PI / 180);
     const strokes = [];
     const point = (u, v) => [centerX + u * cosine - v * sine, centerY + u * sine + v * cosine];
-    const coverage = inkSampler(pixels, box, code);
+    const coverage = inkSampler(pixels, code);
 
     let reverse = false;
     for (let row = -cells; row <= cells; row++) {
@@ -334,7 +345,10 @@ export function colorSeparations(pixels, box, spacing) {
         // Share the threshold across neighboring samples so flat regions draw
         // longer marks without losing the image edges sampled at every cell.
         const screenColumn = (Math.floor(column / 3) + (row >> 2)) & 3;
-        const marked = column <= cells && coverage(x, y) > (bayer[(row & 3) * 4 + screenColumn] + 0.5) / 16;
+        const px = Math.floor((x - box.left) * scale);
+        const py = Math.floor((y - box.top) * scale);
+        const marked = column <= cells && px >= 0 && px < width && py >= 0 && py < rows &&
+          coverage(px, py) > (bayer[(row & 3) * 4 + screenColumn] + 0.5) / 16;
         if (marked && start === undefined) start = u - pitch / 2;
         if (!marked && start !== undefined) {
           line.push([point(start, v), point(u - pitch / 2, v)]);
@@ -351,126 +365,13 @@ export function colorSeparations(pixels, box, spacing) {
 }
 
 const zigzagAngles = { Y: 0, M: 36, C: -31, K: 67 };
-const zigzagThresholds = [0.09, 0.31, 0.19, 0.43];
 
-function inkBounds({ width, rows, scale, data }, box) {
-  let left = width;
-  let right = -1;
-  let top = rows;
-  let bottom = -1;
-  for (let y = 0; y < rows; y++) {
-    for (let x = 0; x < width; x++) {
-      const i = (y * width + x) * 4;
-      // With the lowest row threshold, samples this close to white cannot draw ink.
-      if (Math.min(data[i], data[i + 1], data[i + 2]) >= 235) continue;
-      left = Math.min(left, x);
-      right = Math.max(right, x);
-      top = Math.min(top, y);
-      bottom = y;
-    }
-  }
-  if (right < left) return [];
-  return [[left, top], [right + 1, top], [right + 1, bottom + 1], [left, bottom + 1]]
-    .map(([x, y]) => [box.left + x / scale, box.top + y / scale]);
-}
-
-function simplifyZigzag(points) {
-  // The command file rounds to tenths of a millimeter.
-  const toleranceSquared = 0.08 ** 2;
-  const simplified = [points[0]];
-  const segments = [[0, points.length - 1]];
-  while (segments.length) {
-    const [first, last] = segments.pop();
-    const [x, y] = points[first];
-    const dx = points[last][0] - x;
-    const dy = points[last][1] - y;
-    const lengthSquared = dx * dx + dy * dy;
-    let best = toleranceSquared;
-    let split = -1;
-    for (let i = first + 1; i < last; i++) {
-      const px = points[i][0] - x;
-      const py = points[i][1] - y;
-      const fraction = Math.max(0, Math.min(1, (px * dx + py * dy) / lengthSquared));
-      const error = (px - fraction * dx) ** 2 + (py - fraction * dy) ** 2;
-      if (error > best) {
-        best = error;
-        split = i;
-      }
-    }
-    if (split === -1) simplified.push(points[last]);
-    else segments.push([split, last], [first, split]);
-  }
-  return simplified;
-}
-
-export function colorZigzagSeparations(pixels, box, spacing, { amplitude = 0, angle = 0 } = {}) {
-  const pitch = Math.max(1, Math.min(20, Number(spacing) || 4));
-  const step = pitch * 1.53 / 8;
-  const maxAmplitude = amplitude || pitch * 0.4;
-  const centerX = (box.left + box.right) / 2;
-  const centerY = (box.top + box.bottom) / 2;
-  const bounds = inkBounds(pixels, box);
-  let vertices = 0;
+export function colorZigzagSeparations(pixels, box, spacing, options = colorZigzagDefaults) {
   return Object.fromEntries(CMYK_INKS.map(({ code }) => {
-    const strokes = [];
-    if (!bounds.length) return [code, strokes];
-    const rotation = (zigzagAngles[code] + angle) * Math.PI / 180;
-    const cosine = Math.cos(rotation), sine = Math.sin(rotation);
-    const corners = bounds.map(([x, y]) => [
-      (x - centerX) * cosine + (y - centerY) * sine,
-      -(x - centerX) * sine + (y - centerY) * cosine,
-    ]);
-    const startTick = Math.floor(Math.min(...corners.map(([u]) => u)) / step);
-    const endTick = Math.ceil(Math.max(...corners.map(([u]) => u)) / step);
-    const startRow = Math.floor(Math.min(...corners.map(([, v]) => v)) / pitch);
-    const endRow = Math.ceil(Math.max(...corners.map(([, v]) => v)) / pitch);
-    if ((endRow - startRow + 1) * (endTick - startTick + 1) > 10_000_000) {
-      throw new Error('The color zigzag is too dense for this wall size. Increase line spacing or scale down the artwork.');
-    }
-    const sample = inkSampler(pixels, box, code);
-    // Tone down black in midtones so it doesn't obscure the CMY layers.
-    const coverage = code === 'K' ? (x, y) => sample(x, y) ** 1.65 : sample;
-    let reverse = false;
-    for (let row = startRow; row <= endRow; row++) {
-      const v = row * pitch;
-      const threshold = zigzagThresholds[row & 3];
-      const rowStrokes = [];
-      let path = [];
-      const finish = () => {
-        if (path.length >= 4) {
-          const stroke = simplifyZigzag(path);
-          vertices += stroke.length;
-          if (vertices > 450_000) throw new Error('The color zigzag has too many moves. Increase line spacing.');
-          rowStrokes.push(stroke);
-        }
-        path = [];
-      };
-      for (let tick = startTick; tick <= endTick; tick++) {
-        const u = tick * step;
-        const x = centerX + u * cosine - v * sine;
-        const y = centerY + u * sine + v * cosine;
-        const tone = coverage(x, y);
-        if (tone < threshold) {
-          if (path.length) finish();
-          continue;
-        }
-        const phase = ((tick + (row & 1) * 2) & 7) / 8;
-        const wave = 1 - 4 * Math.abs(phase - 0.5);
-        const offset = maxAmplitude * (tone - threshold) / (1 - threshold) * wave;
-        const tipX = x - sine * offset, tipY = y + cosine * offset;
-        if (coverage(tipX, tipY) < threshold * 0.85) {
-          if (path.length) finish();
-          continue;
-        }
-        path.push([tipX, tipY]);
-      }
-      finish();
-      if (!rowStrokes.length) continue;
-      orientRow(rowStrokes, reverse);
-      reverse = !reverse;
-      for (const path of rowStrokes) strokes.push(path);
-    }
-    return [code, strokes];
+    const angle = ((zigzagAngles[code] + options.angle + 270) % 180) - 90;
+    // Each ink is a grayscale input to the same renderer as Horizontal zig-zag.
+    const inkPixels = { ...pixels, dark: inkSampler(pixels, code) };
+    return [code, zigzag(inkPixels, box, spacing, { ...options, angle })];
   }));
 }
 
