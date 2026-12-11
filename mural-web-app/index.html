@@ -44,7 +44,7 @@
         </section>
         <aside class="settings">
           <div class="panel-head"><h2>Drawing</h2></div>
-          <label class="field">Generation mode<select id="drawing-mode"><option value="path">Path tracing (SVG only)</option><option value="outline">Outline trace</option><option value="zigzag">Horizontal zig-zag</option><option value="hatch">Horizontal hatch</option><option value="finite">Finitecurve</option></select></label>
+          <label class="field">Generation mode<select id="drawing-mode"><option value="path">Path tracing (SVG only)</option><option value="outline">Outline trace</option><option value="zigzag">Horizontal zig-zag</option><option value="hatch">Horizontal hatch</option><option value="finite">Finitecurve</option><option value="cmyk">CMYK halftone</option></select></label>
           <div id="line-settings" hidden><label class="field" for="spacing">Line spacing <output id="spacing-value" aria-hidden="true"></output><input id="spacing" type="range" min="1" max="20" step="0.5" value="4"></label></div>
           <details id="generation-settings" class="generation-settings" hidden><summary>Mode settings</summary><div id="mode-fields"></div></details>
           <label class="field" for="speed">Drawing speed <output id="speed-value" aria-hidden="true"></output><input id="speed" type="range" min="300" max="2000" step="50" value="650"></label>
@@ -63,6 +63,7 @@
               <div><dt>Total distance</dt><dd id="total-distance"></dd></div>
               <div><dt title="Includes pen lifts, travel between strokes, and the return home">Estimated run time</dt><dd id="draw-time"></dd></div>
             </dl>
+            <label class="field" id="ink-preview-field" hidden>Color preview<select id="ink-preview"><option value="">All passes</option></select></label>
             <div id="route-options" hidden><label class="check-field"><input id="show-travel" type="checkbox"> Show travel moves</label><p id="route-legend" class="route-legend" hidden><span class="ink-key">Pen down</span><span class="travel-key">Pen up</span></p></div>
             <button id="export-job" type="button" disabled>Export commands</button></div>
         </aside>

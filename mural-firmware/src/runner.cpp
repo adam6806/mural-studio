@@ -12,6 +12,13 @@ namespace {
 constexpr uint32_t completionMagic = 0x4D50524E;
 RTC_NOINIT_ATTR uint32_t completionFlag;
 RTC_NOINIT_ATTR char completedJob[37];
+constexpr char inkOrder[] = "YMCK";
+constexpr int resumeAngleOffset = 181;
+
+const char* inkPosition(const String& command) {
+    if (command.length() != 2 || command.charAt(0) != 'c' || !command.charAt(1)) return nullptr;
+    return strchr(inkOrder, command.charAt(1));
+}
 }
 
 Runner::Runner(Movement *movement, Pen *pen, Display *display) {
@@ -40,6 +47,17 @@ bool Runner::requestStop(const char* job) {
     const bool active = matches && running.load() && !published.complete && !published.stopped;
     if (active) stopRequested.store(true);
     const bool accepted = active || (matches && published.stopped);
+    portEXIT_CRITICAL(&statusLock);
+    return accepted;
+}
+
+bool Runner::requestMarkerChange(const char* job, char ink, int angle, bool resume) {
+    portENTER_CRITICAL(&statusLock);
+    const bool accepted = running.load() && !stopRequested.load() && published.waitingForMarker &&
+        *job && strcmp(job, published.job) == 0 && ink == published.ink &&
+        angle >= 0 && angle < resumeAngleOffset && (!resume || published.testedAngle == angle) &&
+        markerAction.load() == -1;
+    if (accepted) markerAction.store(angle + (resume ? resumeAngleOffset : 0));
     portEXIT_CRITICAL(&statusLock);
     return accepted;
 }
@@ -90,6 +108,16 @@ void Runner::initTaskProvider() {
     startPosition = movement->getCoordinates();
     targetPosition = startPosition;
     returningHome = false;
+
+    if (openedFile.peek() == 'c') {
+        auto line = openedFile.readStringUntil('\n');
+        line.trim();
+        const char* ink = inkPosition(line);
+        if (!ink || !current.job[0] || openedFile.peek() != 'p') {
+            throw std::invalid_argument("Color jobs require a valid ink and a tracked Studio run");
+        }
+        current.ink = *ink;
+    }
 }
 
 bool Runner::prepareRun(int speed, const char* job, TravelSettings travel) {
@@ -98,6 +126,8 @@ bool Runner::prepareRun(int speed, const char* job, TravelSettings travel) {
     this->travel = travel;
     current = {};
     stopRequested.store(false);
+    markerAction.store(-1);
+    nextInk = '\0';
     completionFlag = 0;
     strlcpy(current.job, job, sizeof(current.job));
     return true;
@@ -115,6 +145,7 @@ bool Runner::start(int speed, const char* job, TravelSettings travel) {
     try {
         initTaskProvider();
         currentTask = getNextTask();
+        if (!currentTask) throw std::invalid_argument("Drawing has no first task");
         startFirstTask();
     } catch (const std::exception& error) {
         movement->setMotorRateLimit(moveSpeedSteps);
@@ -173,6 +204,19 @@ Task *Runner::getNextTask()
     if (openedFile.available())
     {
         auto line = openedFile.readStringUntil('\n');
+        if (line.charAt(0) == 'c') {
+            line.trim();
+            const char* ink = inkPosition(line);
+            if (!ink || !current.ink || ink <= strchr(inkOrder, current.ink) || current.penDown || openedFile.peek() != 'p') {
+                stopRequested.store(true);
+                return nullptr;
+            }
+            nextInk = *ink;
+            targetPosition = movement->getHomeCoordinates();
+            ++current.move;
+            current.fraction = 0;
+            return new InterpolatingMovementTask(movement, targetPosition, speed, travel);
+        }
         if (line.charAt(0) == 'p')
         {
             if (line.charAt(1) == '1')
@@ -210,7 +254,7 @@ Task *Runner::getNextTask()
             openedFile.close();
             movement->setMotorRateLimit(moveSpeedSteps);
             publish(startPosition, true);
-            if (movement->hasEstimatedPrintHome()) return nullptr;
+            if (current.ink || movement->hasEstimatedPrintHome()) return nullptr;
             strlcpy(completedJob, current.job, sizeof(completedJob));
             completionFlag = completionMagic;
             delay(200);
@@ -230,19 +274,46 @@ bool Runner::run()
     if (stopRequested.load()) {
         movement->haltPrintMotion();
         movement->setMotorRateLimit(moveSpeedSteps);
-        const auto reached = currentTask->name() == InterpolatingMovementTask::NAME
+        const auto reached = currentTask && currentTask->name() == InterpolatingMovementTask::NAME
             ? static_cast<InterpolatingMovementTask*>(currentTask)->reachedPoint() : startPosition;
         delete currentTask;
         currentTask = nullptr;
         openedFile.close();
         pen->slowUp();
         current.penDown = false;
+        current.waitingForMarker = false;
         current.stopped = true;
         publish(reached);
         display->showDrawingStopped();
         started.store(false);
         running.store(false);
         return true;
+    }
+
+    if (current.waitingForMarker) {
+        const int action = markerAction.load();
+        if (action < 0) return false;
+        if (action < resumeAngleOffset) {
+            pen->setRawValue(action);
+            current.markerAngle = action;
+            current.testedAngle = action;
+        } else {
+            pen->setPenDistance(action - resumeAngleOffset);
+            pen->slowUp();
+            if (stopRequested.load()) return false;
+            current.waitingForMarker = false;
+            current.testedAngle = -1;
+            currentTask = getNextTask();
+            if (currentTask) currentTask->startRunning();
+            display->showDrawing(progress);
+        }
+        publish(startPosition);
+        markerAction.store(-1);
+        if (!currentTask && !current.waitingForMarker && !stopRequested.load()) {
+            started.store(false);
+            running.store(false);
+        }
+        return false;
     }
 
     const bool taskDone = currentTask->isDone();
@@ -267,13 +338,24 @@ bool Runner::run()
             }
         }
         delete currentTask;
+        currentTask = nullptr;
+        if (nextInk) {
+            current.ink = nextInk;
+            nextInk = '\0';
+            current.markerAngle = pen->getAngle();
+            current.testedAngle = -1;
+            current.waitingForMarker = true;
+            publish(startPosition);
+            display->showMarkerChange(current.ink);
+            return false;
+        }
         currentTask = getNextTask();
         if (currentTask != NULL)
         {
             if (millis() - lastUpdate >= 100) publish(startPosition);
             currentTask->startRunning();
         }
-        else
+        else if (!stopRequested.load())
         {
             started.store(false);
             running.store(false);
@@ -282,17 +364,4 @@ bool Runner::run()
         publish(static_cast<InterpolatingMovementTask*>(currentTask)->reachedPoint());
     }
     return false;
-}
-
-void Runner::dryRun() {
-    initTaskProvider();
-    auto task = getNextTask();
-    auto index = 1;
-    while (task != NULL) {
-        //Serial.println(String(index));
-        index = index + 1;
-        delete task;
-        task = getNextTask();
-    }
-    Serial.println("All done");
 }

@@ -135,6 +135,11 @@ button.danger { color: #8c2626; border-color: #c87d7d; background: #fff1ee; }
 .resize-handle { stroke: #177362; fill: var(--white); stroke-width: 1.5px; vector-effect: non-scaling-stroke; cursor: nwse-resize; }
 .resize-handle[data-handle='sw'], .resize-handle[data-handle='ne'] { cursor: nesw-resize; }
 .pen-stroke { fill: none; stroke: #1e3e39; stroke-width: 1px; stroke-linecap: round; stroke-linejoin: round; }
+.pen-stroke[data-ink] { mix-blend-mode: multiply; stroke-width: 2px; }
+.pen-stroke[data-ink="Y"] { stroke: #f5d600; }
+.pen-stroke[data-ink="M"] { stroke: #d40078; }
+.pen-stroke[data-ink="C"] { stroke: #009fda; }
+.pen-stroke[data-ink="K"] { stroke: #242424; }
 .pen-travel { fill: none; stroke: #287fbe; stroke-width: 1px; stroke-linecap: round; stroke-linejoin: round; }
 .generation-settings { margin: 0 0 14px; }
 .generation-settings summary { color: var(--ink); padding: 5px 0; cursor: pointer; font-size: .85rem; font-weight: 650; }
@@ -148,6 +153,8 @@ button.danger { color: #8c2626; border-color: #c87d7d; background: #fff1ee; }
 .live-progress { display: flex; gap: 12px; align-items: center; margin: 0 0 14px; }
 .live-progress progress { width: 100%; }
 .live-progress output { min-width: 40px; text-align: right; font-variant-numeric: tabular-nums; }
+.live-marker-change { border: 1px solid var(--line); border-radius: 8px; padding: 12px; margin-block: 10px; }
+.live-marker-change h2 { margin: 0; font-size: 1rem; }
 .live-view-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 8px; }
 .live-view-controls button[aria-label] { min-width: 36px; padding-inline: 8px; font-size: 1rem; }
 .live-fullscreen { margin-inline-start: auto; }

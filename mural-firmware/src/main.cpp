@@ -61,7 +61,7 @@ void handleUpload(AsyncWebServerRequest *request, String filename, size_t index,
 
 void handleGetState(AsyncWebServerRequest *request) {
     if (runner->isRunning()) {
-        request->send(200, "application/json", "{\"phase\":\"Drawing\",\"controlApi\":10}");
+        request->send(200, "application/json", "{\"phase\":\"Drawing\",\"controlApi\":11}");
         return;
     }
     phaseManager->respondWithState(request);
@@ -70,11 +70,13 @@ void handleGetState(AsyncWebServerRequest *request) {
 void handlePrintProgress(AsyncWebServerRequest *request) {
     const auto status = runner->printStatus();
     const char* phase = status.complete ? "complete" : status.stopped ? "stopped" : runner->isRunning() ? "drawing" : "idle";
-    char json[384];
-    snprintf(json, sizeof(json), "{\"state\":\"%s\",\"job\":\"%s\",\"move\":%d,\"fraction\":%.4f,\"x\":%.2f,\"y\":%.2f,\"percent\":%.2f,\"penDown\":%s,\"networkCore\":%d,\"motorCore\":%d,\"canStop\":true,\"canTestTravel\":true,\"travelTest\":%s,\"elapsedMs\":%lu,\"sweepMs\":%lu,\"motorLimitReached\":%s}",
+    const char ink[] = {status.ink, '\0'};
+    char json[480];
+    snprintf(json, sizeof(json), "{\"state\":\"%s\",\"job\":\"%s\",\"move\":%d,\"fraction\":%.4f,\"x\":%.2f,\"y\":%.2f,\"percent\":%.2f,\"penDown\":%s,\"networkCore\":%d,\"motorCore\":%d,\"canStop\":true,\"canTestTravel\":true,\"travelTest\":%s,\"elapsedMs\":%lu,\"sweepMs\":%lu,\"motorLimitReached\":%s,\"ink\":\"%s\",\"waitingForMarker\":%s,\"markerAngle\":%d,\"testedAngle\":%d}",
         phase, status.job, status.move, status.fraction, status.x, status.y, status.percent,
         status.penDown ? "true" : "false", xPortGetCoreID(), ARDUINO_RUNNING_CORE, status.travelTest ? "true" : "false",
-        static_cast<unsigned long>(status.elapsedMs), static_cast<unsigned long>(status.sweepMs), status.motorLimitReached ? "true" : "false");
+        static_cast<unsigned long>(status.elapsedMs), static_cast<unsigned long>(status.sweepMs), status.motorLimitReached ? "true" : "false",
+        ink, status.waitingForMarker ? "true" : "false", status.markerAngle, status.testedAngle);
     request->send(200, "application/json", json);
 }
 
@@ -85,6 +87,27 @@ void handleStopPrint(AsyncWebServerRequest* request) {
     }
     if (!request->hasParam("job", true) || !runner->requestStop(request->getParam("job", true)->value().c_str())) {
         request->send(409, "text/plain", "This drawing is no longer active");
+        return;
+    }
+    request->send(202, "application/json", "{\"accepted\":true}");
+}
+
+void handlePrintMarkerChange(AsyncWebServerRequest* request) {
+    if (strcmp(request->methodToString(), "POST") != 0) {
+        request->send(405, "text/plain", "Use POST to calibrate the next marker");
+        return;
+    }
+    const auto job = request->arg("job");
+    const auto ink = request->arg("ink");
+    const auto angle = request->arg("angle");
+    const auto action = request->arg("action");
+    if (ink.length() != 1 || !angle.length() || angle.length() > 3 ||
+        strspn(angle.c_str(), "0123456789") != angle.length() || (action != "test" && action != "resume")) {
+        request->send(400, "text/plain", "Invalid marker calibration");
+        return;
+    }
+    if (!runner->requestMarkerChange(job.c_str(), ink.charAt(0), angle.toInt(), action == "resume")) {
+        request->send(409, "text/plain", "The bot is not waiting for this marker or the angle has not been tested");
         return;
     }
     request->send(202, "application/json", "{\"accepted\":true}");
@@ -184,8 +207,9 @@ void setup()
         // WiFiManager's WebServer and ESPAsyncWebServer use different HTTP method enums.
         const char* method = request->methodToString();
         const bool status = strcmp(method, "GET") == 0 && (request->url() == "/getState" || request->url() == "/printProgress");
-        const bool stop = strcmp(method, "POST") == 0 && request->url() == "/stopPrint";
-        if (runner->isRunning() && !status && !stop) request->send(409, "text/plain", "Drawing in progress");
+        const bool printCommand = strcmp(method, "POST") == 0 &&
+            (request->url() == "/stopPrint" || request->url() == "/printMarkerChange");
+        if (runner->isRunning() && !status && !printCommand) request->send(409, "text/plain", "Drawing in progress");
         else next();
     });
     server.serveStatic("/", LittleFS, "/www/").setDefaultFile("index.html").setCacheControl("no-cache");
@@ -245,6 +269,7 @@ void setup()
 
     server.on("/printProgress", HTTP_GET, handlePrintProgress);
     server.on("/stopPrint", HTTP_ANY, handleStopPrint);
+    server.on("/printMarkerChange", HTTP_ANY, handlePrintMarkerChange);
 
     server.on(
         "/uploadCommands", HTTP_POST,

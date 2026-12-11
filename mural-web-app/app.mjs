@@ -1,7 +1,7 @@
 import * as records from './storage.mjs';
-import { opening, frame, pathPreview, moveArtwork, estimateRunSeconds, drawingHome, travelMoves, printTimeline, zoomView, drawingView, DEFAULT_TRAVEL, TRAVEL_LIMITS } from './drawing.mjs';
+import { opening, frame, pathPreview, moveArtwork, estimateRunSeconds, drawingHome, travelMoves, printTimeline, zoomView, drawingView, DEFAULT_TRAVEL, TRAVEL_LIMITS, CMYK_INKS } from './drawing.mjs';
 import { readArtworkFile, artworkUrl, generate, generationSettings, generationOptions } from './artwork.mjs';
-import { modal, closeModal, canOpenPrint, botPulleyDiameter, initializeBot, printProject, showBotControls, showStorage, botHost, printProgress, stopPrint } from './printer.mjs';
+import { modal, closeModal, canOpenPrint, botPulleyDiameter, initializeBot, printProject, showBotControls, showStorage, botHost, printProgress, stopPrint, printMarker } from './printer.mjs';
 
 const main = document.querySelector('#main');
 const byId = id => document.getElementById(id);
@@ -399,6 +399,23 @@ function appendRect(parent, geometry, className) {
   parent.append(svg('rect', { ...geometry, class: className }));
 }
 
+function inkGroups({ strokes, passes }) {
+  if (!passes?.length) return [{ strokes }];
+  let start = 0;
+  return passes.map(({ code, count }) => {
+    const group = { code, strokes: strokes.slice(start, start + count) };
+    start += count;
+    return group;
+  });
+}
+
+function inkPath(strokes, code, className = 'pen-stroke') {
+  return svg('path', {
+    d: pathPreview(strokes), class: className,
+    ...(code ? { 'data-ink': code } : { 'vector-effect': 'non-scaling-stroke' }),
+  });
+}
+
 function board() {
   const stage = byId('board');
   if (!stage || !project) return;
@@ -420,10 +437,16 @@ function board() {
   const artworkLayer = svg('g', { 'clip-path': 'url(#drawing-window)' });
   if (mode === 'preview') {
     if (rendered) {
-      if (byId('show-travel').checked) {
-        layers.append(svg('path', { d: pathPreview(travelMoves(rendered.strokes, drawingHome(box))), class: 'pen-travel', 'vector-effect': 'non-scaling-stroke' }));
+      const choice = byId('ink-preview').value;
+      const groups = inkGroups(rendered);
+      const selectedInk = groups.some(({ code }) => code === choice) ? choice : '';
+      for (const group of groups) {
+        if (selectedInk && group.code !== selectedInk) continue;
+        if (byId('show-travel').checked) {
+          layers.append(svg('path', { d: pathPreview(travelMoves(group.strokes, drawingHome(box))), class: 'pen-travel', 'vector-effect': 'non-scaling-stroke' }));
+        }
+        artworkLayer.append(inkPath(group.strokes, group.code));
       }
-      artworkLayer.append(svg('path', { d: pathPreview(rendered.strokes), class: 'pen-stroke', 'vector-effect': 'non-scaling-stroke' }));
     }
   } else {
     const grid = svg('pattern', { id: 'canvas-grid', width: 50, height: 50, patternUnits: 'userSpaceOnUse' });
@@ -549,6 +572,15 @@ function refreshPreviewStats() {
   panel.hidden = mode !== 'preview' || !rendered?.commands;
   byId('route-options').hidden = panel.hidden;
   byId('route-legend').hidden = !byId('show-travel').checked;
+  const passes = rendered?.passes ?? [];
+  byId('ink-preview-field').hidden = panel.hidden || !passes.length;
+  const picker = byId('ink-preview');
+  if (Array.from(picker.options, option => option.value).slice(1).join('') !== passes.map(pass => pass.code).join('')) {
+    const selected = picker.value;
+    picker.replaceChildren(new Option('All passes', ''), ...passes.map(({ code }, index) =>
+      new Option(`${index + 1}. ${CMYK_INKS.find(ink => ink.code === code).name}`, code)));
+    picker.value = passes.some(pass => pass.code === selected) ? selected : '';
+  }
   if (panel.hidden) return;
   const { drawMm, travelMm } = rendered.measures;
   const distance = mm => mm < 1000 ? `${mm.toLocaleString(undefined, { maximumFractionDigits: 1 })} mm` :
@@ -687,7 +719,7 @@ function refreshEditor() {
   const generation = byId('drawing-mode');
   generation.querySelector('[value="path"]').disabled = project.items.some(item => item.image);
   generation.value = project.mode;
-  byId('line-settings').hidden = project.mode !== 'zigzag' && project.mode !== 'hatch';
+  byId('line-settings').hidden = !['zigzag', 'hatch', 'cmyk'].includes(project.mode);
   refreshModeFields();
   byId('spacing-value').value = `${project.spacing} mm`;
   byId('speed-value').value = `${project.speed} steps/s`;
@@ -774,6 +806,7 @@ async function editProject(id, token) {
   byId('layout-view').addEventListener('click', () => setMode('layout'));
   byId('preview-view').addEventListener('click', () => setMode('preview'));
   byId('show-travel').addEventListener('change', () => { board(); refreshPreviewStats(); });
+  byId('ink-preview').addEventListener('change', board);
   byId('drawing-mode').addEventListener('change', event => { project.mode = event.target.value; changed(); refreshEditor(); });
   for (const key of ['spacing', 'speed']) {
     const input = byId(key);
@@ -796,7 +829,7 @@ async function editProject(id, token) {
       const file = await preview();
       if (current !== revision || !file.commands) return notice('Place artwork with visible strokes before finalizing.');
       project.finalized = true;
-      project.thumbnail = pathPreview(file.strokes.slice(0, 600));
+      project.thumbnail = file.passes?.length ? '' : pathPreview(file.strokes.slice(0, 600));
       await persist();
       refreshActions();
     } catch (error) { notice(error.message); }
@@ -927,7 +960,7 @@ function livePrintCanvas(run, signal) {
   const stage = svg('svg', { viewBox: wallView.join(' '), tabindex: 0,
     class: 'live-wall', role: 'img', 'aria-label': 'Live drawing canvas. Use arrow keys to pan and plus or minus to zoom.' });
   appendRect(stage, { x: box.left, y: box.top, width: box.width, height: box.bottom - box.top }, 'drawing-paper');
-  stage.append(svg('path', { d: pathPreview(strokes), class: 'pen-stroke live-ghost', 'vector-effect': 'non-scaling-stroke' }));
+  for (const group of inkGroups(run)) stage.append(inkPath(group.strokes, group.code, 'pen-stroke live-ghost'));
   const completed = svg('g');
   const active = svg('path', { class: 'pen-stroke', 'vector-effect': 'non-scaling-stroke' });
   stage.append(completed, active);
@@ -941,7 +974,8 @@ function livePrintCanvas(run, signal) {
   stage.append(carriage);
   const controls = liveViewControls(stage, wallView, drawingView(strokes, wall.span), wall.span, signal);
 
-  const { moves, finishedAt } = printTimeline(strokes, home);
+  const { moves, finishedAt } = printTimeline(strokes, home, run.passes);
+  const strokeInk = run.passes?.flatMap(({ code, count }) => Array(count).fill(code));
   let painted = 0;
   let cursor = 0;
   let pendingFrame;
@@ -960,10 +994,18 @@ function livePrintCanvas(run, signal) {
       belt.setAttribute('x2', x + (index ? 1 : -1) * size * 0.43);
       belt.setAttribute('y2', y - size * 0.3);
     }
-    const newInk = [];
-    while (painted < strokes.length && value >= finishedAt[painted]) newInk.push(strokes[painted++]);
-    if (newInk.length) completed.append(svg('path', { d: pathPreview(newInk), class: 'pen-stroke', 'vector-effect': 'non-scaling-stroke' }));
+    while (painted < strokes.length && value >= finishedAt[painted]) {
+      const code = strokeInk?.[painted];
+      const newInk = [];
+      do newInk.push(strokes[painted++]);
+      while (painted < strokes.length && value >= finishedAt[painted] && strokeInk?.[painted] === code);
+      completed.append(inkPath(newInk, code));
+    }
     const partial = move.vertex ? [...strokes[move.stroke].slice(0, move.vertex), [x, y]] : [];
+    if (move.ink) {
+      active.setAttribute('data-ink', move.ink);
+      active.removeAttribute('vector-effect');
+    }
     active.setAttribute('d', partial.length ? pathPreview([partial]) : '');
   }
   renderAt(0, false);
@@ -987,6 +1029,76 @@ function livePrintCanvas(run, signal) {
   const cancel = () => cancelAnimationFrame(pendingFrame);
   signal.addEventListener('abort', cancel, { once: true });
   return { stage, controls, update, cancel };
+}
+
+function liveMarkerControls(target, job, signal) {
+  const section = $('section', '', 'live-marker-change');
+  const title = $('h2');
+  const instructions = $('p', 'Install the next marker with its tip clear of the wall. Test the angle and adjust until the tip just touches.');
+  const field = $('label', 'Pen angle', 'field');
+  const angle = $('input');
+  angle.type = 'range';
+  angle.min = 0;
+  angle.max = 180;
+  angle.step = 1;
+  const value = $('output');
+  value.setAttribute('aria-hidden', 'true');
+  field.append(value, angle);
+  const actions = $('div', '', 'button-row');
+  const message = $('p', '', 'muted');
+  message.setAttribute('role', 'status');
+  let ink;
+  let testedAngle;
+  let busy = false;
+  let resuming = false;
+
+  function refresh() {
+    angle.disabled = busy || resuming;
+    test.disabled = busy || resuming;
+    resume.disabled = busy || resuming || testedAngle !== angle.valueAsNumber;
+    value.value = `${angle.value}°`;
+  }
+
+  async function submit(continuePrint) {
+    busy = true;
+    refresh();
+    message.textContent = continuePrint ? 'Continuing…' : 'Testing angle…';
+    try {
+      const result = await printMarker(target, job, ink, angle.valueAsNumber, continuePrint);
+      if (!result.accepted) throw new Error('The bot did not acknowledge the marker command.');
+      resuming = continuePrint;
+      if (!continuePrint) message.textContent = 'Check the marker contact before continuing.';
+    } catch (error) {
+      if (!signal.aborted) message.textContent = error.message;
+    } finally {
+      busy = false;
+      if (!signal.aborted) refresh();
+    }
+  }
+
+  const test = button('Test angle', () => submit(false));
+  const resume = button('Confirm angle and continue', () => submit(true), 'primary');
+  actions.append(test, resume);
+  section.append(title, instructions, field, actions, message);
+  section.hidden = true;
+  angle.addEventListener('input', refresh, { signal });
+  return {
+    section,
+    update(sample) {
+      const marker = sample?.waitingForMarker && CMYK_INKS.find(({ code }) => code === sample.ink);
+      section.hidden = !marker;
+      if (!marker) return;
+      if (marker.code !== ink) {
+        ink = marker.code;
+        title.textContent = `Change marker to ${marker.name.toLowerCase()}`;
+        angle.value = sample.markerAngle >= 0 ? sample.markerAngle : 70;
+        message.textContent = '';
+        resuming = false;
+      }
+      testedAngle = sample.testedAngle;
+      refresh();
+    },
+  };
 }
 
 async function showLivePrint(signal) {
@@ -1040,7 +1152,8 @@ async function showLivePrint(signal) {
   }, 'danger');
   stop.hidden = true;
   controls.append(stop);
-  viewer.append(status, progressRow, stopStatus, controls);
+  const marker = liveMarkerControls(target, job, signal);
+  viewer.append(status, progressRow, stopStatus, controls, marker.section);
   if (canvas) {
     controls.append(liveFullscreenButton(viewer, signal));
     viewer.append(canvas.stage);
@@ -1069,8 +1182,11 @@ async function showLivePrint(signal) {
         stopStatus.hidden = true;
         byId('live-nav').hidden = true;
       }
+      const ink = CMYK_INKS.find(({ code }) => code === sample.ink);
       status.textContent = complete ? 'Drawing complete' : stopped ? 'Drawing stopped' :
-        stopping ? 'Stopping print…' : `Drawing · Pen ${sample.penDown ? 'down' : 'up'}`;
+        stopping ? 'Stopping print…' : sample.waitingForMarker ? 'Paused for marker change' :
+          `Drawing${ink ? ` · ${ink.name}` : ''} · Pen ${sample.penDown ? 'down' : 'up'}`;
+      marker.update(terminal || stopping ? null : sample);
       percent.value = complete ? 100 : sample.percent;
       label.value = `${Math.floor(percent.value)}%`;
       canvas?.update(sample, terminal);

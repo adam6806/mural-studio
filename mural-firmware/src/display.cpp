@@ -87,6 +87,12 @@ void Display::showDrawingStopped() {
     drawLines(lines, 1);
 }
 
+void Display::showMarkerChange(char ink) {
+    const char* color = ink == 'Y' ? "Yellow" : ink == 'M' ? "Magenta" : ink == 'C' ? "Cyan" : "Black";
+    String lines[] = {"Change marker", color, "See Mural Studio"};
+    drawLines(lines, 3);
+}
+
 void Display::showDrawing(int progress) {
    display->clearDisplay();
 

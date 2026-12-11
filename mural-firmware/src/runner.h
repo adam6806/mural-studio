@@ -23,6 +23,10 @@ class Runner {
         bool motorLimitReached = false;
         uint32_t elapsedMs = 0;
         uint32_t sweepMs = 0;
+        char ink = '\0';
+        int markerAngle = -1;
+        int testedAngle = -1;
+        bool waitingForMarker = false;
     };
     private:
     Movement *movement;
@@ -48,6 +52,8 @@ class Runner {
     int speed;
     TravelSettings travel;
     bool returningHome = false;
+    char nextInk = '\0';
+    std::atomic<int> markerAction{-1};
     Movement::Point testCenter;
     double testOffset = 0;
     uint32_t testStartedAt = 0;
@@ -60,8 +66,8 @@ class Runner {
     bool startTravelTest(double offset, const char* job, TravelSettings travel);
     bool run();
     bool requestStop(const char* job);
+    bool requestMarkerChange(const char* job, char ink, int angle, bool resume);
     bool isRunning() const { return running.load(); }
     PrintStatus printStatus();
-    void dryRun();
 };
 #endif

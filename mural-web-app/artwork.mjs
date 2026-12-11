@@ -1,4 +1,4 @@
-import { frame, clipStrokes, opening, compileDrawing, drawingMeasures, drawingHome, orderStrokes } from './drawing.mjs';
+import { frame, clipStrokes, opening, compileDrawing, drawingMeasures, drawingHome, orderStrokes, CMYK_INKS, compileColorDrawing } from './drawing.mjs';
 
 const infill = { key: 'infill', label: 'Infill density', min: 0, max: 4, value: 0 };
 export const generationSettings = {
@@ -283,7 +283,63 @@ async function raster(project, box, transparency) {
     return transparency ? shade * data[i + 3] / 255 : shade;
   };
   const alpha = (x, y) => data[(y * width + x) * 4 + 3];
-  return { width, rows, scale, dark, alpha, canvas };
+  return { width, rows, scale, dark, alpha, canvas, data };
+}
+
+const bayer = [
+  0, 8, 2, 10,
+  12, 4, 14, 6,
+  3, 11, 1, 9,
+  15, 7, 13, 5,
+];
+
+export function colorSeparations({ width, rows, scale, data }, box, spacing) {
+  const pitch = Math.max(1, Math.min(20, Number(spacing) || 4));
+  const height = box.bottom - box.top;
+  const radius = Math.hypot(box.width, height) / 2;
+  const cells = Math.ceil(radius / pitch);
+  const centerX = (box.left + box.right) / 2;
+  const centerY = (box.top + box.bottom) / 2;
+  return Object.fromEntries(CMYK_INKS.map(({ code, angle }) => {
+    const cosine = Math.cos(angle * Math.PI / 180);
+    const sine = Math.sin(angle * Math.PI / 180);
+    const strokes = [];
+    const point = (u, v) => [centerX + u * cosine - v * sine, centerY + u * sine + v * cosine];
+
+    let reverse = false;
+    for (let row = -cells; row <= cells; row++) {
+      const v = row * pitch;
+      const line = [];
+      let start;
+      for (let column = -cells; column <= cells + 1; column++) {
+        const u = column * pitch;
+        const [x, y] = point(u, v);
+        const px = Math.floor((x - box.left) * scale);
+        const py = Math.floor((y - box.top) * scale);
+        let marked = false;
+        if (column <= cells && px >= 0 && px < width && py >= 0 && py < rows) {
+          const i = 4 * (py * width + px);
+          const white = Math.max(data[i], data[i + 1], data[i + 2]);
+          const component = code === 'C' ? data[i] : code === 'M' ? data[i + 1] : data[i + 2];
+          const coverage = code === 'K' ? 1 - white / 255 : white ? 1 - component / white : 0;
+          // Share the threshold across neighboring samples so flat regions draw
+          // longer marks without losing the image edges sampled at every cell.
+          const screenColumn = (Math.floor(column / 3) + (row >> 2)) & 3;
+          marked = coverage > (bayer[(row & 3) * 4 + screenColumn] + 0.5) / 16;
+        }
+        if (marked && start === undefined) start = u - pitch / 2;
+        if (!marked && start !== undefined) {
+          line.push([point(start, v), point(u - pitch / 2, v)]);
+          start = undefined;
+        }
+      }
+      if (!line.length) continue;
+      orientRow(line, reverse);
+      reverse = !reverse;
+      for (const stroke of line) strokes.push(stroke);
+    }
+    return [code, strokes];
+  }));
 }
 
 function scanField({ width, rows, dark, alpha, scale }, box, options) {
@@ -480,6 +536,13 @@ async function finiteCurve(canvas, box, options) {
 
 export async function generate(project) {
   const box = opening(project.wall);
+  if (project.mode === 'cmyk') {
+    const pixels = await raster(project, box, false);
+    return {
+      ...compileColorDrawing(colorSeparations(pixels, box, project.spacing), project.wall),
+      note: 'Color is an approximation. Actual tones depend on the marker and wall.',
+    };
+  }
   let input;
   let note = '';
   const options = generationOptions(project);

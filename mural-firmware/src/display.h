@@ -17,6 +17,7 @@ class Display {
     void showCalibration(double x, double y);
     void showDrawing(int progress);
     void showDrawingStopped();
+    void showMarkerChange(char ink);
     void showNoCard();
     void showFormatCountdown(int secondsLeft);
     void showFormatting();

@@ -10,6 +10,13 @@ export const TRAVEL_CONTROL_API = 7;
 export const PRINT_REFERENCE_CONTROL_API = 8;
 export const TRAVEL_RATE_CONTROL_API = 9;
 export const HIGH_TRAVEL_RATE_CONTROL_API = 10;
+export const COLOR_CONTROL_API = 11;
+export const CMYK_INKS = [
+  { code: 'Y', name: 'Yellow', angle: 0 },
+  { code: 'M', name: 'Magenta', angle: 75 },
+  { code: 'C', name: 'Cyan', angle: 15 },
+  { code: 'K', name: 'Black', angle: 45 },
+];
 
 export function opening(wall, { side, top } = METRICS) {
   const width = wall.span * (1 - 2 * side);
@@ -117,18 +124,31 @@ export function travelMoves(strokes, home) {
 
 // Each coordinate written by compileDrawing is one numbered firmware move.
 // The firmware adds the last move home after it reads the file.
-export function printTimeline(strokes, home) {
+export function printTimeline(strokes, home, passes) {
   const moves = [];
   const finishedAt = [];
   let previous = home;
+  let ink;
+  const inkAt = new Map();
+  let first = 0;
+  for (const pass of passes ?? []) {
+    if (first) inkAt.set(first, pass.code);
+    else ink = pass.code;
+    first += pass.count;
+  }
   strokes.forEach((stroke, index) => {
+    if (inkAt.has(index)) {
+      moves.push({ from: previous, to: home, stroke: index, vertex: 0, ink });
+      previous = home;
+      ink = inkAt.get(index);
+    }
     stroke.forEach((point, vertex) => {
-      moves.push({ from: previous, to: point, stroke: index, vertex });
+      moves.push({ from: previous, to: point, stroke: index, vertex, ink });
       previous = point;
     });
     finishedAt.push(moves.length);
   });
-  moves.push({ from: previous, to: home, stroke: strokes.length, vertex: 0 });
+  moves.push({ from: previous, to: home, stroke: strokes.length, vertex: 0, ink });
   return { moves, finishedAt };
 }
 
@@ -213,6 +233,34 @@ export function compileDrawing(strokes, box, homeY = METRICS.homeY) {
   distance += Math.hypot(last[0] - box.width / 2, last[1] - homeY);
   const commands = [`d${distance.toFixed(1)} `, `h${(box.bottom - box.top).toFixed(1)} `, ...lines].join('\n');
   return { strokes: plotted, commands };
+}
+
+export function compileColorDrawing(separations, wall) {
+  const box = opening(wall);
+  const strokes = [];
+  const passes = [];
+  const bodies = [];
+  const measures = { drawMm: 0, travelMm: 0, motorMm: 0, penTransitions: 0, travelLegs: [] };
+  const home = drawingHome(box);
+  for (const { code } of CMYK_INKS) {
+    const clipped = clipStrokes(separations[code], box);
+    const routed = orderStrokes(clipped, home);
+    const pass = compileDrawing(routed, box);
+    if (!pass.commands) continue;
+    bodies.push(`c${code}\n${pass.commands.split('\n').slice(2).join('\n')}`);
+    passes.push({ code, count: pass.strokes.length });
+    for (const stroke of pass.strokes) strokes.push(stroke);
+    const stats = drawingMeasures(pass.strokes, wall);
+    measures.drawMm += stats.drawMm;
+    measures.travelMm += stats.travelMm;
+    measures.motorMm += stats.motorMm;
+    measures.penTransitions += stats.penTransitions;
+    for (const leg of stats.travelLegs) measures.travelLegs.push(leg);
+  }
+  const distance = (measures.drawMm + measures.travelMm).toFixed(1);
+  const height = (box.bottom - box.top).toFixed(1);
+  const commands = bodies.length ? [`d${distance} `, `h${height} `, ...bodies].join('\n') : '';
+  return { commands, strokes, passes, measures };
 }
 
 export function drawingMeasures(strokes, wall) {

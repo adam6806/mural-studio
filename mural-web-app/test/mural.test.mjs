@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import test from 'node:test';
-import { clipStrokes, compileDrawing, drawingMeasures, estimateRunSeconds, frame, opening, orderStrokes, printTimeline, travelMoves, zoomView, drawingView } from '../drawing.mjs';
+import { clipStrokes, compileDrawing, compileColorDrawing, drawingHome, drawingMeasures, estimateRunSeconds, frame, opening, orderStrokes, printTimeline, travelMoves, zoomView, drawingView } from '../drawing.mjs';
+import { colorSeparations } from '../artwork.mjs';
 import { server } from '../server.mjs';
 import { keyboardControls } from '../keyboard.mjs';
 
@@ -76,6 +77,42 @@ test('live progress maps each coordinate command including the implicit return',
   assert.equal(moves[2].vertex, 2);
 });
 
+test('CMYK halftones separate the visible image and omit unused inks', () => {
+  const wall = { span: 1000, drop: 700 };
+  const box = opening(wall);
+  function image(rgba) {
+    const width = 120, rows = 90, scale = 0.2;
+    const data = new Uint8ClampedArray(width * rows * 4);
+    for (let i = 0; i < data.length; i += 4) data.set(rgba, i);
+    return compileColorDrawing(colorSeparations({ width, rows, scale, data }, box, 5), wall);
+  }
+  assert.deepEqual(image([255, 255, 255, 255]).passes, []);
+  assert.deepEqual(image([0, 255, 255, 255]).passes.map(({ code }) => code), ['C']);
+  assert.deepEqual(image([0, 0, 0, 255]).passes.map(({ code }) => code), ['K']);
+  const red = image([200, 0, 0, 255]);
+  assert.deepEqual(red.passes.map(({ code }) => code), ['Y', 'M', 'K']);
+  assert.ok(red.strokes.every(stroke => stroke.every(([x, y]) =>
+    x >= box.left && x <= box.right && y >= box.top && y <= box.bottom)));
+});
+
+test('every color pass has its own trip from home and the same numbering as firmware', () => {
+  const wall = { span: 1000, drop: 700 };
+  const home = drawingHome(opening(wall));
+  const inks = { Y: [[[10, 450], [30, 450]]], M: [], C: [[[25, 500], [40, 500]]], K: [] };
+  const drawing = compileColorDrawing(inks, wall);
+  const { moves, finishedAt } = printTimeline(drawing.strokes, home, drawing.passes);
+  assert.deepEqual(moves.map(move => move.to), [...inks.Y[0], home, ...inks.C[0], home]);
+  assert.deepEqual(moves.map(move => move.ink), ['Y', 'Y', 'Y', 'C', 'C', 'C']);
+  assert.deepEqual(finishedAt, [2, 5]);
+  assert.deepEqual(drawing.commands.split('\n').slice(2), [
+    'cY', 'p0', '310.0 200.0', 'p1', '330.0 200.0', 'p0',
+    'cC', 'p0', '325.0 250.0', 'p1', '340.0 250.0', 'p0',
+  ]);
+  const pathLength = moves.reduce((sum, { from, to }) => sum + Math.hypot(from[0] - to[0], from[1] - to[1]), 0);
+  assert.equal(drawing.measures.drawMm, 35);
+  assert.ok(Math.abs(drawing.measures.travelMm + 35 - pathLength) < 1e-6);
+});
+
 test('live zoom keeps the focus point fixed and Fit drawing frames all strokes', () => {
   const span = 1200;
   const view = { x: -600, y: 0, width: 1200, height: 800 };
@@ -103,6 +140,81 @@ async function listen(t, service) {
   t.after(() => new Promise(resolve => service.close(resolve)));
   return `127.0.0.1:${service.address().port}`;
 }
+
+test('color jobs require supported firmware and can test, resume, and stop a parked print', async t => {
+  const job = '56b9d366-511e-45c1-aff8-a1c353dec62e';
+  const wall = { span: 1000, drop: 700 };
+  const { commands } = compileColorDrawing({
+    Y: [[[10, 450], [30, 450]]], M: [[[25, 500], [40, 500]]], C: [[[5, 400], [10, 400]]], K: [],
+  }, wall);
+  let controlApi = 10;
+  let sample = { state: 'idle' };
+  let uploaded;
+  const requests = [];
+  const host = await listen(t, createServer(async (request, response) => {
+    const url = new URL(request.url, 'http://localhost');
+    requests.push(url.pathname);
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const body = Buffer.concat(chunks);
+    const fields = new URLSearchParams(body.toString());
+    const send = (data, status = 200) => response.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(data));
+    const geometry = { phase: 'SvgSelect', safeWidth: 600, safeXFraction: 0.2, safeYFraction: 0.25, homeY: 350, topDistance: 1000, controlApi };
+    if (url.pathname === '/getState' || url.pathname === '/resetSetup') return send(geometry);
+    if (url.pathname === '/uploadCommands') {
+      const form = await new Response(body, { headers: { 'Content-Type': request.headers['content-type'] } }).formData();
+      uploaded = await form.get('commands').text();
+      return send({ phase: 'RetractBelts' });
+    }
+    if (url.pathname === '/run') {
+      sample = { state: 'drawing', job: fields.get('job'), waitingForMarker: true, ink: 'M', testedAngle: -1, canStop: true };
+      return send({ accepted: true });
+    }
+    if (url.pathname === '/printProgress') return send(sample);
+    if (url.pathname === '/stopPrint') {
+      assert.equal(fields.get('job'), job);
+      sample = { ...sample, state: 'stopped', waitingForMarker: false };
+      return send({ accepted: true }, 202);
+    }
+    if (url.pathname === '/printMarkerChange') {
+      assert.equal(request.method, 'POST');
+      const angle = Number(fields.get('angle'));
+      if (!sample.waitingForMarker || fields.get('job') !== job || fields.get('ink') !== sample.ink) return send({}, 409);
+      if (fields.get('action') === 'test') sample.testedAngle = angle;
+      else {
+        if (angle !== sample.testedAngle) return send({}, 409);
+        sample = { ...sample, ink: 'C', testedAngle: -1 };
+      }
+      return send({ accepted: true }, 202);
+    }
+    send({}, 404);
+  }));
+  const local = await listen(t, server());
+  const api = (action, fields = {}) => fetch(`http://${local}/api/bot`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ host, action, ...fields }),
+  });
+  assert.equal((await api('prepare', { ...wall, commands })).status, 400);
+  assert(!requests.includes('/resetSetup'));
+  controlApi = 11;
+  for (const invalid of [commands.replace('cM\n', 'cY\n'), commands.replace('p0\ncM', 'cM')]) {
+    assert.equal((await api('prepare', { ...wall, commands: invalid })).status, 400);
+  }
+  assert.equal((await api('prepare', { ...wall, commands })).status, 200);
+  assert.equal(uploaded, commands);
+  assert.equal((await api('start', { job, speed: 650 })).status, 200);
+  assert.equal((await (await api('print-progress')).json()).ink, 'M');
+  const marker = { job, ink: 'M', angle: 73 };
+  assert.equal((await api('print-marker', { ...marker, resume: true })).status, 400);
+  assert.equal((await api('print-marker', { ...marker, resume: false })).status, 200);
+  assert.equal((await (await api('print-progress')).json()).testedAngle, 73);
+  assert.equal((await api('print-marker', { ...marker, resume: true })).status, 200);
+  assert.equal((await api('print-marker', { ...marker, resume: true })).status, 400);
+  assert.equal((await api('stop-print', { job })).status, 200);
+  assert.equal((await (await api('print-progress')).json()).state, 'stopped');
+  assert.equal(requests.filter(path => path === '/run').length, 1);
+  assert(!requests.includes('/home'));
+});
 
 test('accelerated travel is passed at print start and Stop targets only the active job', async t => {
   let activeJob;
