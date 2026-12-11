@@ -1,17 +1,19 @@
 import { opening, TRAVEL_CONTROL_API } from './drawing.mjs';
 import { keyboardControls } from './keyboard.mjs';
-import { savePrint } from './storage.mjs';
+import { lastPrint, savePrint } from './storage.mjs';
 
 const dialog = document.querySelector('#modal');
 const content = document.querySelector('#modal-content');
 const connectionButton = document.querySelector('#connection');
 const controlsTab = document.querySelector('#bot-controls');
 const storageTab = document.querySelector('#bot-storage');
+const liveTab = document.querySelector('#live-nav');
 
 let host = localStorage.getItem('mural-studio-bot') || 'mural.local';
 let state = null;
 let running = false;
 let checking = false;
+let checkingLiveTab = false;
 let verifying = true;
 const markerAngles = new Map();
 
@@ -54,7 +56,32 @@ function showConnection() {
   connectionButton.classList.toggle('online', Boolean(state || wasConnected));
   connectionButton.title = verifying ? 'Checking the saved bot connection' : '';
   controlsTab.hidden = storageTab.hidden = !state || running;
+  refreshLiveTab();
   document.dispatchEvent(new Event('botstate'));
+}
+
+async function refreshLiveTab() {
+  if (!running || !(state?.controlApi >= 6)) {
+    liveTab.hidden = true;
+    return;
+  }
+  const target = host;
+  if (liveTab.dataset.host !== target) liveTab.hidden = true;
+  if (!liveTab.hidden || checkingLiveTab) return;
+  checkingLiveTab = true;
+  try {
+    const run = await lastPrint();
+    if (run?.host !== target || target !== host || !running) return;
+    const sample = await printProgress(target);
+    if (target === host && running && state?.controlApi >= 6 && sample.state === 'drawing' && sample.job === run.job) {
+      liveTab.dataset.host = target;
+      liveTab.hidden = false;
+    }
+  } catch {
+    // The normal connection check retries after a temporary disconnect.
+  } finally {
+    checkingLiveTab = false;
+  }
 }
 
 async function detect() {
@@ -136,7 +163,7 @@ function connection() {
       host = target;
       localStorage.setItem('mural-studio-bot', host);
       state = result;
-      running = false;
+      running = result.phase === 'Drawing';
       verifying = false;
       showConnection();
     } catch (error) {
@@ -739,7 +766,6 @@ export function printProject(project, drawing) {
           try {
             await savePrint({ job: id, host: target, name: project.name, wall: project.wall, strokes: drawing.strokes });
             job = id;
-            document.querySelector('#live-nav').hidden = false;
           } catch {
             previewUnavailable = true;
           }
@@ -748,6 +774,10 @@ export function printProject(project, drawing) {
         const travel = state?.controlApi >= TRAVEL_CONTROL_API ? project.travel : undefined;
         await request(action, { speed: project.speed, travel, job });
         running = true;
+        if (job && target === host) {
+          liveTab.dataset.host = target;
+          liveTab.hidden = false;
+        }
         showConnection();
         if (job && !wizard.aborted && dialog.open) {
           closeModal();

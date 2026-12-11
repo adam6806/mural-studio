@@ -984,15 +984,21 @@ async function showLivePrint(signal) {
       const sample = await printProgress(run.host);
       if (signal.aborted) return;
       if (sample.job !== run.job || !['drawing', 'complete', 'stopped'].includes(sample.state)) {
-        stop.hidden = true;
-        status.textContent = hasSample ? 'Print status interrupted' : 'Waiting for this print to start';
+        terminal = true;
+        cancelAnimationFrame(pendingFrame);
+        byId('live-nav').hidden = true;
+        viewer.hidden = true;
+        page.append($('p', sample.state === 'drawing' ? 'The bot is drawing a different job.' : 'No active print.', 'muted'));
         return;
       }
       const complete = sample.state === 'complete';
       const stopped = sample.state === 'stopped';
       terminal = complete || stopped;
       stop.hidden = terminal || sample.canStop !== true;
-      if (terminal) stopStatus.hidden = true;
+      if (terminal) {
+        stopStatus.hidden = true;
+        byId('live-nav').hidden = true;
+      }
       status.textContent = complete ? 'Drawing complete' : stopped ? 'Drawing stopped' :
         stopping ? 'Stopping print…' : `Drawing · Pen ${sample.penDown ? 'down' : 'up'}`;
       percent.value = complete ? 100 : sample.percent;
@@ -1055,5 +1061,4 @@ async function navigate() {
 window.addEventListener('hashchange', navigate);
 document.addEventListener('botstate', refreshActions);
 initializeBot();
-records.lastPrint().then(run => { if (run) byId('live-nav').hidden = false; }).catch(() => {});
 navigate();
