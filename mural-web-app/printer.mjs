@@ -1,4 +1,4 @@
-import { opening, TRAVEL_CONTROL_API, PRINT_REFERENCE_CONTROL_API, TRAVEL_RATE_CONTROL_API } from './drawing.mjs';
+import { opening, TRAVEL_LIMITS, TRAVEL_CONTROL_API, PRINT_REFERENCE_CONTROL_API, TRAVEL_RATE_CONTROL_API, HIGH_TRAVEL_RATE_CONTROL_API } from './drawing.mjs';
 import { keyboardControls } from './keyboard.mjs';
 import { savePrint } from './storage.mjs';
 
@@ -576,7 +576,8 @@ export function printProject(project, drawing) {
     const estimatedHomeY = state?.home45Y ?? project.wall.span / 2 - box.top;
     const canUse45DegreePosition = state?.controlApi >= PRINT_REFERENCE_CONTROL_API &&
       estimatedHomeY >= 0 && box.top + estimatedHomeY <= box.bottom;
-    const needsRateUpdate = project.travel?.enabled && project.travel.minMotorRate !== undefined && !(state?.controlApi >= TRAVEL_RATE_CONTROL_API);
+    const rateApi = project.travel?.maxMotorRate > TRAVEL_LIMITS.motorRate ? HIGH_TRAVEL_RATE_CONTROL_API : TRAVEL_RATE_CONTROL_API;
+    const needsRateUpdate = project.travel?.enabled && project.travel.minMotorRate !== undefined && !(state?.controlApi >= rateApi);
     const needsMotorLimitUpdate = project.travel?.enabled && project.travel.useMotorLimit && !(state?.controlApi >= PRINT_REFERENCE_CONTROL_API);
     const sections = [
       `<p>Confirm the wall for this drawing. The saved pin spacing and drawing job will be sent to the bot.</p>

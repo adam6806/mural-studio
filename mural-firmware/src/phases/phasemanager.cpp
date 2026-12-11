@@ -95,8 +95,9 @@ void PhaseManager::respondWithState(AsyncWebServerRequest *request) {
     if (topDistance > pulleyAxisDistance) root["home45Y"] = movement->estimated45DegreePosition(topDistance).y;
     root["freeKb"] = cachedFreeKb;
     root["wifiFirmwareUpdate"] = true;
-    root["controlApi"] = 9;
-    root["travelTestMotorRateLimit"] = travelTestMotorRateLimit;
+    root["controlApi"] = 10;
+    root["travelTestMotorRateLimit"] = penUpMotorRateLimit;
+    root["penUpMotorRateLimit"] = penUpMotorRateLimit;
 
     root.printTo(*response);
     request->send(response);

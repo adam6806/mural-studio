@@ -117,6 +117,7 @@ bool Runner::start(int speed, const char* job, TravelSettings travel) {
         currentTask = getNextTask();
         startFirstTask();
     } catch (const std::exception& error) {
+        movement->setMotorRateLimit(moveSpeedSteps);
         openedFile.close();
         Serial.println(error.what());
         running.store(false);
@@ -139,7 +140,6 @@ bool Runner::startTravelTest(double offset, const char* job, TravelSettings trav
         current.move = 0;
         currentTask = new InterpolatingMovementTask(movement, targetPosition, speed, travel);
         testStartedAt = millis();
-        if (travel.maxMotorRate > moveSpeedSteps) movement->setMotorRateLimit(travel.maxMotorRate);
         startFirstTask();
     } catch (const std::exception& error) {
         movement->setMotorRateLimit(moveSpeedSteps);
@@ -208,6 +208,7 @@ Task *Runner::getNextTask()
             return new InterpolatingMovementTask(movement, targetPosition, speed, current.penDown ? TravelSettings{} : travel);
         } else {
             openedFile.close();
+            movement->setMotorRateLimit(moveSpeedSteps);
             publish(startPosition, true);
             if (movement->hasEstimatedPrintHome()) return nullptr;
             strlcpy(completedJob, current.job, sizeof(completedJob));
@@ -228,7 +229,7 @@ bool Runner::run()
     }
     if (stopRequested.load()) {
         movement->haltPrintMotion();
-        if (current.travelTest) movement->setMotorRateLimit(moveSpeedSteps);
+        movement->setMotorRateLimit(moveSpeedSteps);
         const auto reached = currentTask->name() == InterpolatingMovementTask::NAME
             ? static_cast<InterpolatingMovementTask*>(currentTask)->reachedPoint() : startPosition;
         delete currentTask;

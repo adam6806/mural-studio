@@ -609,7 +609,7 @@ function bindTravelSettings() {
   const minRate = byId('travel-min-rate');
   const maxRate = byId('travel-max-rate');
   minRate.min = draw.value;
-  minRate.max = maxRate.max = TRAVEL_LIMITS.motorRate;
+  minRate.max = maxRate.max = TRAVEL_LIMITS.maxMotorRate;
   minRate.value = saved.minMotorRate || draw.value;
   maxRate.min = minRate.value;
   maxRate.value = saved.maxMotorRate;

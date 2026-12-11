@@ -313,7 +313,7 @@ void ManualControl::travelTest(AsyncWebServerRequest* request) {
     double motorRate;
     const bool validSpeed = settings.useMotorSpeedLimit
         ? parseNumber(request->arg("motorRate"), motorRate) && motorRate == floor(motorRate) &&
-            motorRate >= printSpeedSteps && motorRate <= travelTestMotorRateLimit && !request->hasParam("travelSpeed", true)
+            motorRate >= printSpeedSteps && motorRate <= penUpMotorRateLimit && !request->hasParam("travelSpeed", true)
         : parseNumber(request->arg("travelSpeed"), settings.speed);
     if (!validSpeed ||
         !parseNumber(request->arg("travelAcceleration"), settings.acceleration) || !settings.enabled() ||

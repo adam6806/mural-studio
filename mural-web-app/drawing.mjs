@@ -5,10 +5,11 @@ const DEFAULT_PULLEY_DIAMETER = 10.14926;
 const PEN_TRANSITION_SECONDS = 20 / 90 + 0.2;
 
 export const DEFAULT_TRAVEL = { enabled: false, useMotorLimit: true, speed: 22, acceleration: 25, minMotorRate: 0, maxMotorRate: 2000 };
-export const TRAVEL_LIMITS = { speed: { min: 5, max: 40 }, acceleration: { min: 5, max: 80 }, motorRate: 2000 };
+export const TRAVEL_LIMITS = { speed: { min: 5, max: 40 }, acceleration: { min: 5, max: 80 }, motorRate: 2000, maxMotorRate: 4500 };
 export const TRAVEL_CONTROL_API = 7;
 export const PRINT_REFERENCE_CONTROL_API = 8;
 export const TRAVEL_RATE_CONTROL_API = 9;
+export const HIGH_TRAVEL_RATE_CONTROL_API = 10;
 
 export function opening(wall, { side, top } = METRICS) {
   const width = wall.span * (1 - 2 * side);

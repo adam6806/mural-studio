@@ -25,6 +25,7 @@ void InterpolatingMovementTask::startRunning() {
     Serial.printf("Starting the move to %.1f, %.1f\n", target.x, target.y);
     position = movement->getCoordinates();
     length = Movement::distanceBetweenPoints(position, target);
+    movement->setMotorRateLimit(travel.enabled() && travel.maxMotorRate ? travel.maxMotorRate : moveSpeedSteps);
     advance();
 }
 

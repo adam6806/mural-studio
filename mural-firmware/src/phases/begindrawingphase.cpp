@@ -42,7 +42,7 @@ void BeginDrawingPhase::run(AsyncWebServerRequest *request) {
             const double minRate = travelParameter(request, "travelMinMotorRate");
             const double maxRate = travelParameter(request, "travelMaxMotorRate");
             if (!std::isfinite(minRate) || !std::isfinite(maxRate) || minRate != floor(minRate) || maxRate != floor(maxRate) ||
-                minRate < std::min(speed, moveSpeedSteps) || maxRate < minRate || maxRate > moveSpeedSteps) {
+                minRate < std::min(speed, moveSpeedSteps) || maxRate < minRate || maxRate > penUpMotorRateLimit) {
                 request->send(400, "text/plain", "Set pen-up speeds between drawing speed and the motor limit");
                 return;
             }

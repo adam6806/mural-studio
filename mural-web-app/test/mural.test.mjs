@@ -156,6 +156,12 @@ test('accelerated travel is passed at print start and Stop targets only the acti
   assert.equal((await api('start', { job, speed: 650, travel: { ...bounded, minMotorRate: 600 } })).status, 400);
   assert.equal((await api('start', { job, speed: 650, travel: bounded })).status, 200);
   assert.deepEqual(requests.at(-1), ['/run', { job, speed: '650', travelMinMotorRate: '1000', travelMaxMotorRate: '2000', travelAcceleration: '25' }]);
+  const testedRange = { ...bounded, maxMotorRate: 4500, acceleration: 50 };
+  assert.equal((await api('start', { job, speed: 650, travel: testedRange })).status, 400);
+  controlApi = 10;
+  assert.equal((await api('start', { job, speed: 650, travel: { ...testedRange, maxMotorRate: 4501 } })).status, 400);
+  assert.equal((await api('start', { job, speed: 650, travel: testedRange })).status, 200);
+  assert.deepEqual(requests.at(-1), ['/run', { job, speed: '650', travelMinMotorRate: '1000', travelMaxMotorRate: '4500', travelAcceleration: '50' }]);
 });
 
 test('the local app uploads a complete job and coordinates print phases over HTTP', async t => {
