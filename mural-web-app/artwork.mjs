@@ -1,4 +1,4 @@
-import { frame, clipStrokes, opening, compileDrawing, drawingMeasures, drawingHome, orderStrokes, CMYK_INKS, compileColorDrawing } from './drawing.mjs';
+import { frame, rotationFor, rotatePoint, clipStrokes, opening, compileDrawing, drawingMeasures, drawingHome, orderStrokes, CMYK_INKS, compileColorDrawing } from './drawing.mjs';
 
 const infill = { key: 'infill', label: 'Infill density', min: 0, max: 4, value: 0 };
 const amplitude = { key: 'amplitude', label: 'Amplitude', min: 0, max: 10, step: 0.5, value: 0, unit: ' mm', zero: 'Auto' };
@@ -11,6 +11,7 @@ const zigzagToneSettings = [
   { key: 'gamma', label: 'Gamma', min: 0.3, max: 3, step: 0.1, value: 1 },
 ];
 const linkRows = { key: 'linkRows', label: 'Link nearby rows with pen down', value: false };
+const blackOutline = { key: 'blackOutline', label: 'Add black outline', value: false };
 // Start with PNG Test's contrast and brightness, which leave room for the wall to show through.
 const colorZigzagSettings = [
   amplitude,
@@ -18,6 +19,7 @@ const colorZigzagSettings = [
   ...zigzagToneSettings.map(setting => ({ ...setting, value:
     setting.key === 'contrast' ? 75 : setting.key === 'brightness' ? -5 : setting.value })),
   linkRows,
+  blackOutline,
 ];
 const colorZigzagDefaults = Object.fromEntries(colorZigzagSettings.map(({ key, value }) => [key, value]));
 export const generationSettings = {
@@ -30,7 +32,9 @@ export const generationSettings = {
     { key: 'liftOnTransparent', label: 'Lift on transparent areas', value: false },
     linkRows,
   ],
+  cmyk: [blackOutline],
   'cmyk-zigzag': colorZigzagSettings,
+  'marker-palette': [amplitude, scanAngle, ...zigzagToneSettings],
   finite: [
     { key: 'resolution', label: 'Resolution', min: 30, max: 100, value: 45 },
     { key: 'contrast', label: 'Contrast', min: 0, max: 100, value: 50 },
@@ -142,6 +146,7 @@ function directPaths(project, options) {
   let points = 0;
   for (const artwork of project.items) {
     const placement = frame(artwork, project.wall);
+    const rotation = rotationFor(artwork, placement);
     const imported = scope.project.importSVG(artwork.svg, { insert: false, expandShapes: true });
     const scale = placement.width / artwork.sourceWidth;
     const collect = (item, parents, paint, shape) => {
@@ -161,7 +166,9 @@ function directPaths(project, options) {
       if (item.length === 0 || !visiblePaint) return;
       const map = point => {
         for (const child of chain) point = child.matrix.transform(point);
-        return [placement.x + point.x * scale, placement.y + point.y * scale];
+        const x = placement.x + point.x * scale;
+        const y = placement.y + point.y * scale;
+        return rotation.angle ? rotatePoint(x, y, rotation) : [x, y];
       };
       const copy = item.clone({ insert: false });
       const origin = map(new scope.Point(0, 0));
@@ -281,11 +288,20 @@ async function raster(project, box, transparency) {
   }
   for (const artwork of project.items) {
     const placement = frame(artwork, project.wall);
+    const { angle, radians, cx, cy } = rotationFor(artwork, placement);
     const url = artworkUrl(artwork);
     try {
       const image = await decode(url);
-      context.drawImage(image, (placement.x - box.left) * scale, (placement.y - box.top) * scale,
-        placement.width * scale, placement.height * scale);
+      const width = placement.width * scale, height = placement.height * scale;
+      if (angle) {
+        context.save();
+        context.translate((cx - box.left) * scale, (cy - box.top) * scale);
+        context.rotate(radians);
+        context.drawImage(image, -width / 2, -height / 2, width, height);
+        context.restore();
+      } else {
+        context.drawImage(image, (placement.x - box.left) * scale, (placement.y - box.top) * scale, width, height);
+      }
     } finally {
       URL.revokeObjectURL(url);
     }
@@ -375,9 +391,404 @@ export function colorZigzagSeparations(pixels, box, spacing, options = colorZigz
   }));
 }
 
-function scanField({ width, rows, dark, alpha, scale }, box, options) {
+const linearSrgb = Array.from({ length: 256 }, (_, value) => {
+  const channel = value / 255;
+  return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+});
+
+function oklabFromLinear(r, g, b) {
+  const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+  const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+  const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+  return [0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
+    1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
+    0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s];
+}
+
+const paperLab = oklabFromLinear(1, 1, 1);
+const colorDistance = ([l, a, b], [otherL, otherA, otherB]) => (l - otherL) ** 2 + (a - otherA) ** 2 + (b - otherB) ** 2;
+const markerInks = markers => markers.filter(({ color }) => /^#[0-9a-f]{6}$/i.test(color))
+  .map(({ id, name, color }) => ({ code: id, name, color }));
+
+const MARKER_WIDTH = 2;
+const COVERAGE_LEVELS = 16;
+const clampUnit = value => Math.max(0, Math.min(1, value));
+
+function markerTone(red, green, blue) {
+  const r = linearSrgb[red], g = linearSrgb[green], b = linearSrgb[blue];
+  const lab = oklabFromLinear(r, g, b);
+  const hue = (Math.atan2((green - blue) * Math.sqrt(3) / 2, red - (green + blue) / 2) * 180 / Math.PI + 360) % 360;
+  const cool = Math.min(clampUnit((hue - 58) / 23), clampUnit((290 - hue) / 35));
+  return { r, g, b, lab, hue, temperature: 1 - 2 * cool, chroma: Math.hypot(lab[1], lab[2]) };
+}
+
+function markerTint({ r, g, b }, coverage) {
+  return oklabFromLinear(1 - coverage * (1 - r), 1 - coverage * (1 - g), 1 - coverage * (1 - b));
+}
+
+function markerHueError(target, ink) {
+  const difference = Math.abs(target.hue - ink.hue);
+  const hueShift = Math.max(0, Math.min(difference, 360 - difference) - 20) / 20;
+  const temperatureShift = Math.max(0, -target.temperature * ink.temperature);
+  return ((hueShift + temperatureShift) * Math.min(target.chroma, ink.chroma)) ** 2;
+}
+
+function blankError(tone) {
+  // Leave near-white neutrals bare. Recognizable pastel hues can still get ink.
+  const tolerance = 0.06 * (1 - clampUnit(tone.chroma / 0.035));
+  return Math.max(0, colorDistance(tone.lab, paperLab) - tolerance ** 2);
+}
+
+function zigzagPitch(spacing, scale) {
+  const gap = Math.max(2, Math.round(spacing * scale));
+  return { gap, step: Math.max(1, Math.round(gap / 2)) };
+}
+
+function markerScreen(spacing, scale, options) {
+  const { gap, step } = zigzagPitch(spacing, scale);
+  const sampleMm = step / scale;
+  const lineCoverage = MARKER_WIDTH * scale / gap;
+  const maxAmplitude = options.amplitude || spacing * 0.46;
+  const samplesPerCell = Math.max(2, Math.round(8 / sampleMm));
+  return (coverage, row, column) => {
+    if (coverage <= 0) return -1;
+    if (coverage >= lineCoverage) {
+      return Math.min(maxAmplitude, sampleMm / 2 * Math.sqrt((coverage / lineCoverage) ** 2 - 1));
+    }
+    // Keep neighboring samples together for fewer pen lifts in pale areas.
+    const cell = (Math.floor(column / samplesPerCell) + (row >> 2)) & 3;
+    const threshold = (bayer[(row & 3) * 4 + cell] + 0.5) / 16;
+    return coverage / lineCoverage > threshold ? 0 : -1;
+  };
+}
+
+function markerProfile({ color }) {
+  const rgb = Number.parseInt(color.slice(1), 16);
+  const tone = markerTone(rgb >> 16, rgb >> 8 & 255, rgb & 255);
+  // Choose the pigment independently of the spacing and amplitude used to draw it.
+  const tints = Array.from({ length: COVERAGE_LEVELS }, (_, i) => {
+    const coverage = (i + 1) / COVERAGE_LEVELS;
+    return { lab: markerTint(tone, coverage), coverage };
+  });
+  return { tone, tints };
+}
+
+function closestTint(target, profile) {
+  let best;
+  let error = Infinity;
+  for (const tint of profile.tints) {
+    const difference = colorDistance(target.lab, tint.lab);
+    if (difference < error) {
+      best = tint;
+      error = difference;
+    }
+  }
+  return { coverage: best.coverage, error: error + markerHueError(target, profile.tone) };
+}
+
+function markerSeparations(pixels, box, spacing, options, inks) {
+  const screen = markerScreen(spacing, pixels.scale, options);
+  const profiles = inks.map(markerProfile);
+  const matches = new Map();
+  const { data, width } = pixels;
+  function match(x, y) {
+    const index = (y * width + x) * 4;
+    const r = data[index], g = data[index + 1], b = data[index + 2];
+    const rgb = (r << 16) + (g << 8) + b;
+    const cached = matches.get(rgb);
+    if (cached) return cached;
+
+    const tone = markerTone(r, g, b);
+    let closest = blankError(tone);
+    let result = { marker: -1, coverage: 0 };
+    if (closest) {
+      for (const [marker, profile] of profiles.entries()) {
+        const { error, coverage } = closestTint(tone, profile);
+        if (error < closest) {
+          closest = error;
+          result = { marker, coverage };
+        }
+      }
+    }
+    matches.set(rgb, result);
+    return result;
+  }
+
+  return Object.fromEntries(inks.map(({ code }, marker) => {
+    const dark = (x, y) => {
+      const sample = match(x, y);
+      return sample.marker === marker ? sample.coverage : 0;
+    };
+    return [code, zigzag({ ...pixels, dark }, box, spacing, options, screen)];
+  }));
+}
+
+function markerDrawing(pixels, box, project, options, inks, { previewOnly = false } = {}) {
+  const separations = inks.length ? markerSeparations(pixels, box, project.spacing, options, inks) : {};
+  return compileColorDrawing(separations, project.wall, { inks, previewOnly, markerPalette: true });
+}
+
+function scaledCanvas(width, height, maxSize) {
+  const canvas = document.createElement('canvas');
+  const scale = maxSize / Math.max(width, height);
+  canvas.width = Math.max(1, Math.round(width * scale));
+  canvas.height = Math.max(1, Math.round(height * scale));
+  return canvas;
+}
+
+function artworkCrop(pixels) {
+  const { width, rows, data } = pixels;
+  let left = width, top = rows, right = -1, bottom = -1;
+  for (let y = 0; y < rows; y++) {
+    for (let x = 0; x < width; x++) {
+      const i = (y * width + x) * 4;
+      if (Math.min(data[i], data[i + 1], data[i + 2]) >= 248) continue;
+      left = Math.min(left, x);
+      top = Math.min(top, y);
+      right = Math.max(right, x);
+      bottom = Math.max(bottom, y);
+    }
+  }
+  if (right < left) throw new Error('Place visible artwork in the drawable area first.');
+  const padding = Math.max(2, Math.round(0.025 * Math.max(right - left, bottom - top)));
+  left = Math.max(0, left - padding);
+  top = Math.max(0, top - padding);
+  right = Math.min(width, right + 1 + padding);
+  bottom = Math.min(rows, bottom + 1 + padding);
+  return { left, top, width: right - left, height: bottom - top };
+}
+
+function sampleColors(image, size = 96) {
+  const probe = scaledCanvas(image.width, image.height, size);
+  const context = probe.getContext('2d', { willReadFrequently: true });
+  context.imageSmoothingQuality = 'high';
+  context.drawImage(image, 0, 0, probe.width, probe.height);
+  return context.getImageData(0, 0, probe.width, probe.height).data;
+}
+
+function colorSamples(data) {
+  const bins = new Map();
+  for (let i = 0; i < data.length; i += 4) {
+    const r = data[i], g = data[i + 1], b = data[i + 2];
+    if (Math.min(r, g, b) >= 248) continue;
+    const key = ((r >> 4) << 8) + ((g >> 4) << 4) + (b >> 4);
+    const bin = bins.get(key) ?? { r: 0, g: 0, b: 0, weight: 0 };
+    bin.r += r;
+    bin.g += g;
+    bin.b += b;
+    bin.weight++;
+    bins.set(key, bin);
+  }
+  return [...bins.values()].map(({ r, g, b, weight }) => ({
+    tone: markerTone(Math.round(r / weight), Math.round(g / weight), Math.round(b / weight)), weight,
+  }));
+}
+
+function colorRegionWeights(costs, paper, weights) {
+  const regions = new Array(costs.length + 1).fill(0);
+  const group = weights.map((weight, sample) => {
+    let best = paper[sample];
+    let region = costs.length;
+    for (let marker = 0; marker < costs.length; marker++) {
+      const error = costs[marker][sample];
+      if (error < best) { best = error; region = marker; }
+    }
+    regions[region] += weight;
+    return region;
+  });
+  const largest = Math.max(...regions);
+  // Give distinct accent colors some influence even when a large adjoining area dominates the pixel count.
+  return weights.map((weight, sample) => group[sample] === costs.length ? weight :
+    weight * Math.min(2.5, Math.sqrt(largest / regions[group[sample]])));
+}
+
+function paletteToneError(palette, costsByCode, paper, weights) {
+  const losses = palette.map(ink => costsByCode.get(ink.code));
+  let error = 0, total = 0;
+  for (let i = 0; i < paper.length; i++) {
+    let least = paper[i];
+    for (const marker of losses) least = Math.min(least, marker[i]);
+    error += least * weights[i];
+    total += weights[i];
+  }
+  return total ? 100 * Math.sqrt(error / total) : 0;
+}
+
+async function yieldPaletteSearch(signal) {
+  await new Promise(resolve => setTimeout(resolve, 0));
+  signal?.throwIfAborted();
+}
+
+export async function searchMarkerCombinations(costs, paper, weights, maxMarkers, signal) {
+  const limit = Math.min(maxMarkers, costs.length);
+  const best = Array.from({ length: limit }, () => []);
+  const finalists = 6;
+  let possible = 0, countAtSize = 1;
+  for (let size = 1; size <= limit; size++) {
+    countAtSize *= (costs.length - size + 1) / size;
+    possible += countAtSize;
+    if (possible > 200_000) break;
+  }
+  const exact = possible <= 200_000;
+  const score = (previous, costsHere, next) => {
+    let loss = 0;
+    for (let i = 0; i < weights.length; i++) {
+      next[i] = Math.min(previous[i], costsHere[i]);
+      loss += next[i] * weights[i];
+    }
+    return loss;
+  };
+  function keep(ranked, indices, loss, capacity = finalists, nearest) {
+    if (ranked.length === capacity && loss >= ranked.at(-1).loss) return;
+    ranked.push({ indices: [...indices], loss, nearest: nearest?.slice() });
+    ranked.sort((a, b) => a.loss - b.loss || a.indices.length - b.indices.length);
+    if (ranked.length > capacity) ranked.pop();
+  }
+
+  if (exact) {
+    const memory = [paper, ...best.map(() => new Float64Array(paper.length))];
+    const selected = [];
+    function visit(index) {
+      const depth = selected.length;
+      const loss = score(memory[depth], costs[index], memory[depth + 1]);
+      selected.push(index);
+      keep(best[depth], selected, loss);
+      if (selected.length < limit) {
+        for (let next = index + 1; next < costs.length; next++) visit(next);
+      }
+      selected.pop();
+    }
+    for (let index = 0; index < costs.length && limit; index++) {
+      await yieldPaletteSearch(signal);
+      visit(index);
+    }
+  } else {
+    // Keep multiple promising paths through larger libraries so one early choice cannot lock the search.
+    let frontier = [{ indices: [], nearest: paper }];
+    const nextLosses = new Float64Array(paper.length);
+    for (let depth = 0; depth < limit; depth++) {
+      const ranked = [];
+      const seen = new Set();
+      await yieldPaletteSearch(signal);
+      for (const { indices, nearest } of frontier) {
+        for (let index = 0; index < costs.length; index++) {
+          if (indices.includes(index)) continue;
+          const set = [...indices, index].sort((a, b) => a - b);
+          const key = set.join(',');
+          if (seen.has(key)) continue;
+          seen.add(key);
+          keep(ranked, set, score(nearest, costs[index], nextLosses), 40, nextLosses);
+        }
+      }
+      best[depth] = ranked.slice(0, finalists);
+      frontier = ranked;
+    }
+  }
+  return { exact, combinations: best.flat().map(({ indices }) => indices) };
+}
+
+function renderMarkerComparison(drawing, crop, pixels, box) {
+  const canvas = scaledCanvas(crop.width, crop.height, 480);
+  const context = canvas.getContext('2d');
+  const scale = pixels.scale * canvas.width / crop.width;
+  context.scale(scale, scale);
+  context.translate(-box.left - crop.left / pixels.scale, -box.top - crop.top / pixels.scale);
+  context.lineCap = 'round';
+  context.lineJoin = 'round';
+  context.lineWidth = MARKER_WIDTH;
+  let offset = 0;
+  for (const pass of drawing.passes) {
+    context.strokeStyle = pass.color;
+    context.beginPath();
+    for (const stroke of drawing.strokes.slice(offset, offset + pass.count)) {
+      context.moveTo(...stroke[0]);
+      for (let i = 1; i < stroke.length; i++) context.lineTo(...stroke[i]);
+    }
+    context.stroke();
+    offset += pass.count;
+  }
+  return canvas;
+}
+
+export function markerPreviewError(target, rendered) {
+  let error = 0;
+  for (let i = 0; i < rendered.length; i += 4) {
+    const original = markerTone(target[i], target[i + 1], target[i + 2]);
+    const coverage = rendered[i + 3] / 255;
+    if (!coverage) {
+      error += Math.sqrt(blankError(original));
+      continue;
+    }
+    const ink = markerTone(rendered[i], rendered[i + 1], rendered[i + 2]);
+    const tint = markerTint(ink, coverage);
+    error += Math.sqrt(colorDistance(original.lab, tint) + coverage * markerHueError(original, ink));
+  }
+  return 400 * error / target.length;
+}
+
+export async function compareMarkerPalettes(project, markers, maxMarkers, { signal, progress } = {}) {
+  const inks = markerInks(markers);
+  if (!inks.length) throw new Error('Add markers in Colors before comparing palettes.');
+  const limit = Math.max(1, Math.min(Math.floor(maxMarkers), inks.length));
+  const minimum = Math.min(3, limit);
+  const box = opening(project.wall);
+  const pixels = await raster(project, box, false);
+  signal?.throwIfAborted();
+  const crop = artworkCrop(pixels);
+  const source = scaledCanvas(crop.width, crop.height, 480);
+  source.getContext('2d').drawImage(pixels.canvas, crop.left, crop.top, crop.width, crop.height, 0, 0, source.width, source.height);
+  const reference = sampleColors(source);
+  const samples = colorSamples(reference);
+  const options = generationOptions(project);
+  const costs = inks.map(markerProfile).map(profile => samples.map(({ tone }) => closestTint(tone, profile).error));
+  const paper = samples.map(({ tone }) => blankError(tone));
+  const weights = colorRegionWeights(costs, paper, samples.map(sample => sample.weight));
+  const costsByCode = new Map(inks.map(({ code }, index) => [code, costs[index]]));
+  progress?.('Comparing marker combinations…');
+  const search = await searchMarkerCombinations(costs, paper, weights, limit, signal);
+  const finalists = search.combinations.filter(indices => indices.length >= minimum);
+
+  const spacing = Math.max(1, Math.min(20, Number(project.spacing) || 4));
+  const evaluationSize = Math.min(96, Math.max(16, Math.round(Math.max(crop.width, crop.height) / (pixels.scale * spacing * 1.25))));
+  const target = sampleColors(source, evaluationSize);
+  const bestByCount = new Map();
+  for (const [index, indices] of finalists.entries()) {
+    progress?.(`Rendering finalist ${index + 1} of ${finalists.length}…`);
+    await yieldPaletteSearch(signal);
+    const palette = indices.map(position => inks[position]);
+    const drawing = markerDrawing(pixels, box, project, options, palette, { previewOnly: true });
+    if (!drawing.passes.length) continue;
+    const canvas = renderMarkerComparison(drawing, crop, pixels, box);
+    const colorSample = sampleColors(canvas, evaluationSize);
+    const inkError = markerPreviewError(target, colorSample);
+    const toneError = paletteToneError(palette, costsByCode, paper, weights);
+    const error = 0.7 * toneError + 0.3 * inkError;
+    const count = palette.length;
+    if (error < (bestByCount.get(count)?.error ?? Infinity)) {
+      bestByCount.set(count, { canvas, error, used: drawing.passes.length,
+        markers: palette.map(({ code, name, color }) => ({ id: code, name, color })) });
+    }
+  }
+  const choices = Array.from({ length: limit - minimum + 1 }, (_, index) => {
+    const count = limit - index;
+    return { count, ...bestByCount.get(count) };
+  });
+  return { source, exact: search.exact, choices };
+}
+
+function inkToneCurve(options) {
+  const contrast = (259 * (options.contrast + 255)) / (255 * (259 - options.contrast));
+  const black = options.blackPoint / 100, white = Math.max(black + 0.01, options.whitePoint / 100);
+  return darkness => {
+    const luma = ((1 - darkness + options.brightness * 0.005 - 0.5) * contrast + 0.5 - black) / (white - black);
+    return (1 - clampUnit(luma)) ** options.gamma;
+  };
+}
+
+function scanField({ width, rows, dark, alpha, scale }, box, options, { preserveBlank = false } = {}) {
   const angle = options.angle * Math.PI / 180;
   const sine = Math.sin(angle), cosine = Math.cos(angle);
+  const adjustTone = inkToneCurve(options);
   const rotatedWidth = angle ? Math.ceil(cosine * width + Math.abs(sine) * rows) : width;
   const rotatedHeight = angle ? Math.ceil(cosine * rows + Math.abs(sine) * width) : rows;
   function point(x, y) {
@@ -386,15 +797,14 @@ function scanField({ width, rows, dark, alpha, scale }, box, options) {
     return [width / 2 + cosine * dx - sine * dy, rows / 2 + sine * dx + cosine * dy];
   }
 
-  const contrast = (259 * (options.contrast + 255)) / (255 * (259 - options.contrast));
-  const black = options.blackPoint / 100, white = Math.max(black + 0.01, options.whitePoint / 100);
   function shade(x, y) {
     let [px, py] = point(x, y);
     px = Math.floor(px);
     py = Math.floor(py);
     if (px < 0 || py < 0 || px >= width || py >= rows || (options.liftOnTransparent && !alpha(px, py))) return 0;
-    const luma = ((1 - dark(px, py) + options.brightness * 0.005 - 0.5) * contrast + 0.5 - black) / (white - black);
-    return Math.pow(1 - Math.max(0, Math.min(1, luma)), options.gamma);
+    const darkness = dark(px, py);
+    // Palette passes use zero for pixels assigned to the wall or another marker.
+    return preserveBlank && darkness === 0 ? 0 : adjustTone(darkness);
   }
   function wallPoint(x, y, offset = 0) {
     const [px, py] = point(x, y);
@@ -410,22 +820,23 @@ function orientRow(row, reverse) {
   }
 }
 
-function zigzag(pixels, box, spacing, options) {
+function zigzag(pixels, box, spacing, options, coverageAmplitude) {
   const strokes = [];
   const { scale } = pixels;
-  const { width, height, shade, wallPoint } = scanField(pixels, box, options);
-  const gap = Math.max(2, Math.round(spacing * scale));
-  const step = Math.max(1, Math.round(gap / 2));
+  const { width, height, shade, wallPoint } = scanField(pixels, box, options, { preserveBlank: Boolean(coverageAmplitude) });
+  const { gap, step } = zigzagPitch(spacing, scale);
+  const maxAmplitude = options.amplitude || spacing * 0.46;
   let reverseRow = false;
   let previousRowY = -Infinity;
-  for (let y = gap / 2; y < height; y += gap) {
+  for (let y = gap / 2, rowIndex = 0; y < height; y += gap, rowIndex++) {
     const row = [];
     let stroke = [];
     let sign = 1;
-    for (let x = 0; x <= width; x += step) {
+    for (let x = 0, column = 0; x <= width; x += step, column++) {
       const darkness = shade(x, y);
-      if (darkness > 0.045) {
-        const amplitude = options.amplitude ? darkness * options.amplitude : darkness * spacing * 0.46;
+      const amplitude = coverageAmplitude ? coverageAmplitude(darkness, rowIndex, column) :
+        (darkness > 0.045 ? maxAmplitude * darkness : -1);
+      if (amplitude >= 0) {
         stroke.push(wallPoint(x, y, sign * amplitude));
         sign *= -1;
       } else if (stroke.length) {
@@ -570,11 +981,28 @@ async function finiteCurve(canvas, box, options) {
 export async function generate(project) {
   const box = opening(project.wall);
   const options = generationOptions(project);
+  if (project.mode === 'marker-palette') {
+    const inks = markerInks(project.markers ?? []);
+    const pixels = inks.length ? await raster(project, box, false) : null;
+    return { ...markerDrawing(pixels, box, project, options, inks),
+      note: inks.length ? 'Shading is estimated from your saved swatches and the amount of wall left visible.' : 'Select at least one project marker.' };
+  }
   if (project.mode === 'cmyk' || project.mode === 'cmyk-zigzag') {
     const pixels = await raster(project, box, false);
-    const separations = project.mode === 'cmyk-zigzag' ? colorZigzagSeparations : colorSeparations;
+    const separate = project.mode === 'cmyk-zigzag' ? colorZigzagSeparations : colorSeparations;
+    const separations = separate(pixels, box, project.spacing, options);
+    if (options.blackOutline) {
+      const { data, width, rows } = pixels;
+      const dark = (x, y) => {
+        if (x < 0 || x >= width || y < 0 || y >= rows) return 0;
+        const index = (y * width + x) * 4;
+        // Include saturated light inks such as yellow that a grayscale trace would miss.
+        return 1 - Math.min(data[index], data[index + 1], data[index + 2]) / 255;
+      };
+      separations.K = separations.K.concat(outlines({ ...pixels, dark }, box, 0));
+    }
     return {
-      ...compileColorDrawing(separations(pixels, box, project.spacing, options), project.wall),
+      ...compileColorDrawing(separations, project.wall),
       note: 'Color is an approximation. Actual tones depend on the marker and wall.',
     };
   }

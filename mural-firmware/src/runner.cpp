@@ -1,4 +1,5 @@
 #include "runner.h"
+#include "color_pass.h"
 #include "tasks/movementtask.h"
 #include "tasks/interpolatingmovementtask.h"
 #include "tasks/pentask.h"
@@ -12,12 +13,10 @@ namespace {
 constexpr uint32_t completionMagic = 0x4D50524E;
 RTC_NOINIT_ATTR uint32_t completionFlag;
 RTC_NOINIT_ATTR char completedJob[37];
-constexpr char inkOrder[] = "YMCK";
 constexpr int resumeAngleOffset = 181;
 
-const char* inkPosition(const String& command) {
-    if (command.length() != 2 || command.charAt(0) != 'c' || !command.charAt(1)) return nullptr;
-    return strchr(inkOrder, command.charAt(1));
+char inkCode(const String& command) {
+    return command.length() == 2 && command.charAt(0) == 'c' ? command.charAt(1) : '\0';
 }
 }
 
@@ -112,11 +111,11 @@ void Runner::initTaskProvider() {
     if (openedFile.peek() == 'c') {
         auto line = openedFile.readStringUntil('\n');
         line.trim();
-        const char* ink = inkPosition(line);
-        if (!ink || !current.job[0] || openedFile.peek() != 'p') {
+        const char ink = inkCode(line);
+        if (!ColorPass::validFirst(ink) || !current.job[0] || openedFile.peek() != 'p') {
             throw std::invalid_argument("Color jobs require a valid ink and a tracked Studio run");
         }
-        current.ink = *ink;
+        current.ink = ink;
     }
 }
 
@@ -206,12 +205,12 @@ Task *Runner::getNextTask()
         auto line = openedFile.readStringUntil('\n');
         if (line.charAt(0) == 'c') {
             line.trim();
-            const char* ink = inkPosition(line);
-            if (!ink || !current.ink || ink <= strchr(inkOrder, current.ink) || current.penDown || openedFile.peek() != 'p') {
+            const char ink = inkCode(line);
+            if (!ColorPass::follows(current.ink, ink) || current.penDown || openedFile.peek() != 'p') {
                 stopRequested.store(true);
                 return nullptr;
             }
-            nextInk = *ink;
+            nextInk = ink;
             targetPosition = movement->getHomeCoordinates();
             ++current.move;
             current.fraction = 0;

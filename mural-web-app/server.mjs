@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { opening, TRAVEL_LIMITS, TRAVEL_CONTROL_API, PRINT_REFERENCE_CONTROL_API, TRAVEL_RATE_CONTROL_API, HIGH_TRAVEL_RATE_CONTROL_API, COLOR_CONTROL_API, CMYK_INKS } from './drawing.mjs';
+import { opening, TRAVEL_LIMITS, TRAVEL_CONTROL_API, PRINT_REFERENCE_CONTROL_API, TRAVEL_RATE_CONTROL_API, HIGH_TRAVEL_RATE_CONTROL_API, COLOR_CONTROL_API, CMYK_INKS, MARKER_PALETTE_CONTROL_API, MARKER_PASS_CODES } from './drawing.mjs';
 
 const directory = new URL('./', import.meta.url);
 const configuredBotAddress = (await readFile(new URL('.mural-bot-address', directory), 'utf8').catch(error => {
@@ -104,6 +104,8 @@ function validateJob(text, box) {
   if (typeof text !== 'string' || text.length > 12_000_000) throw new Error('The command file is too large.');
   const [distance, height, ...commands] = text.trimEnd().split(/\r?\n/);
   const color = commands[0]?.startsWith('c');
+  const palette = color && commands[0].length === 2 && MARKER_PASS_CODES.includes(commands[0][1]);
+  const inkOrder = palette ? MARKER_PASS_CODES : CMYK_INKS.map(ink => ink.code).join('');
   if (!/^d\d+(\.\d+)? ?$/.test(distance) || !/^h\d+(\.\d+)? ?$/.test(height) ||
       (!color && commands[0] !== 'p0') || commands.at(-1) !== 'p0' || !commands.includes('p1')) {
     throw new Error('Generate a pen preview with printable strokes first.');
@@ -115,8 +117,8 @@ function validateJob(text, box) {
   for (const command of commands) {
     if (color) {
       if (command.startsWith('c')) {
-        const next = CMYK_INKS.findIndex(pass => command === `c${pass.code}`);
-        if (next <= ink || (ink >= 0 && (!hasStroke || pen !== 'up'))) {
+        const next = command.length === 2 ? inkOrder.indexOf(command[1]) : -1;
+        if (next <= ink || (palette && next !== ink + 1) || (ink >= 0 && (!hasStroke || pen !== 'up'))) {
           throw new Error('The command file contains an invalid color change.');
         }
         ink = next;
@@ -145,7 +147,7 @@ function validateJob(text, box) {
     }
   }
   if (color && !hasStroke) throw new Error('The final color pass is empty.');
-  return color;
+  return palette ? MARKER_PALETTE_CONTROL_API : color ? COLOR_CONTROL_API : 0;
 }
 
 async function upload(bot, commands, progress) {
@@ -187,11 +189,11 @@ async function startSetup(bot, { span, drop, commands }, progress) {
   const wall = { span, drop };
   const box = opening(wall);
   if (drop < box.top + 350) throw new Error('The saved bottom marker limit is above the bot’s home position.');
-  const color = validateJob(commands, box);
+  const requiredApi = validateJob(commands, box);
   progress?.({ stage: 'geometry', sent: 0, total: Buffer.byteLength(commands) });
   let current = await state(bot);
   if (current.moving) throw new Error('Wait for the bot to stop moving before sending a new drawing.');
-  if (color && !(current.controlApi >= COLOR_CONTROL_API)) throw new Error('Update the bot firmware before sending a color print.');
+  if (requiredApi && !(current.controlApi >= requiredApi)) throw new Error('Update the bot firmware before sending this color print.');
   if (current.controlApi >= 2) current = await bot('/resetSetup', {});
   else if (current.phase === 'BeginDrawing') current = await bot('/doneWithPhase', {});
   if (current.phase === 'SetTopDistance') current = await bot('/setTopDistance', { distance: span });
@@ -392,8 +394,10 @@ export function server() {
         return send(200, JSON.stringify(result));
       }
       if (data.action === 'print-marker') {
+        const validInk = typeof data.ink === 'string' && data.ink.length === 1 &&
+          (MARKER_PASS_CODES.includes(data.ink) || CMYK_INKS.some(ink => ink.code === data.ink));
         if (typeof data.job !== 'string' || !jobIdentifier.test(data.job) ||
-            !CMYK_INKS.some(ink => ink.code === data.ink) || ![false, true].includes(data.resume)) {
+            !validInk || typeof data.resume !== 'boolean') {
           throw new Error('Select the active marker change.');
         }
         const angle = number(data.angle, 0, 180, 'pen angle');

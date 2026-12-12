@@ -1,4 +1,4 @@
-import { opening, TRAVEL_LIMITS, TRAVEL_CONTROL_API, PRINT_REFERENCE_CONTROL_API, TRAVEL_RATE_CONTROL_API, HIGH_TRAVEL_RATE_CONTROL_API, COLOR_CONTROL_API, CMYK_INKS } from './drawing.mjs';
+import { opening, TRAVEL_LIMITS, TRAVEL_CONTROL_API, PRINT_REFERENCE_CONTROL_API, TRAVEL_RATE_CONTROL_API, HIGH_TRAVEL_RATE_CONTROL_API, COLOR_CONTROL_API, CMYK_INKS, MARKER_PALETTE_CONTROL_API } from './drawing.mjs';
 import { keyboardControls } from './keyboard.mjs';
 import { savePrint } from './storage.mjs';
 
@@ -102,6 +102,7 @@ export const printProgress = target => send('print-progress', { host: target });
 export const stopPrint = (target, job) => send('stop-print', { host: target, job });
 export const printMarker = (target, job, ink, angle, resume) => send('print-marker', { host: target, job, ink, angle, resume });
 export const botHost = () => host;
+export const canPrintMarkerPalette = () => state?.controlApi >= MARKER_PALETTE_CONTROL_API;
 
 export function canOpenPrint() {
   return Boolean(state && !running && ['SetTopDistance', 'SvgSelect', 'RetractBelts', 'ExtendToHome', 'PenCalibration', 'BeginDrawing'].includes(state.phase));
@@ -571,7 +572,8 @@ export function printProject(project, drawing) {
   let homeY;
   let startUnconfirmed = false;
   let previewUnavailable = false;
-  const inks = drawing.passes?.map(pass => CMYK_INKS.find(ink => ink.code === pass.code).name);
+  const inks = drawing.passes?.map(pass => pass.name ?? CMYK_INKS.find(ink => ink.code === pass.code)?.name ?? pass.code);
+  const colorApi = drawing.passes?.some(pass => pass.commandCode) ? MARKER_PALETTE_CONTROL_API : COLOR_CONTROL_API;
   const wizard = modalSignal();
 
   function page() {
@@ -593,7 +595,7 @@ export function printProject(project, drawing) {
        <div class="modal-actions"><button class="primary" data-action="belts-ready">Belts are retracted</button></div>`,
       `<p>Make sure both belts are clear. The bot will extend to its calculated home position.</p>
        <div class="modal-actions"><button class="primary" data-action="home">Extend to home</button></div>`,
-      `<p>${homeY === undefined ? 'Hang the bot from the wall pins using the extended belt loops. ' : ''}${inks?.length ? `Install the ${inks[0].toLowerCase()} marker with its tip clear of the wall. ` : ''}Test the angle and adjust until the pen just touches the wall. You can raise or lower the carriage to check contact.</p>
+      `<p>${homeY === undefined ? 'Hang the bot from the wall pins using the extended belt loops. ' : ''}${inks?.length ? 'Install <strong id="first-marker"></strong> with its tip clear of the wall. ' : ''}Test the angle and adjust until the pen just touches the wall. You can raise or lower the carriage to check contact.</p>
        <div class="jog"><span>Carriage</span><button data-position="raise">Raise</button><button data-position="lower">Lower</button></div><p id="carriage-limit" class="muted" hidden>The next step down would pass the saved marker limit.</p>
        <div class="field"><label for="angle">Pen angle</label><output for="angle" id="angle-value"></output><input id="angle" type="range" min="0" max="180" step="1"></div>
        <div class="modal-actions"><button data-action="pen">Test angle</button><button class="primary" data-action="pen-ready">Confirm pen angle</button></div>`,
@@ -605,6 +607,7 @@ export function printProject(project, drawing) {
     const view = modal(`<div class="modal-head"><h2 id="modal-title">${titles[phase]}</h2><button data-close type="button" aria-label="Close">×</button></div>
       ${phase < 5 ? `<p class="step-label">Step ${phase + 1} of 5</p>` : ''}${sections[phase]}<p id="print-status" role="status" aria-live="polite"></p>`);
     view.querySelector('#print-wall')?.append(`${project.name} · ${project.wall.name} · ${project.wall.span} mm between pins`);
+    view.querySelector('#first-marker')?.append(inks[0]);
     if (phase === 0) {
       const bytes = new Blob([drawing.commands]).size;
       view.querySelector('#print-space').textContent = `${formatBytes(bytes)} drawing${inks?.length ? ` · ${inks.join(' → ')}` : ''}`;
@@ -641,7 +644,7 @@ export function printProject(project, drawing) {
     let message = '';
     if (!state || running || host !== target) message = 'Waiting for the bot to connect.';
     else if (state.moving) message = 'Waiting for the bot to stop moving.';
-    else if (inks?.length && !(state.controlApi >= COLOR_CONTROL_API)) message = 'Update the bot firmware to send a color print.';
+    else if (inks?.length && !(state.controlApi >= colorApi)) message = 'Update the bot firmware to send this color print.';
     else if (!(state.controlApi >= 2) && state.phase !== 'SetTopDistance' && state.phase !== 'BeginDrawing' &&
         !(state.phase === 'SvgSelect' && state.topDistance === project.wall.span)) {
       message = 'Restart the bot to exit its previous setup. Leave this window open and send the new drawing when it reconnects.';

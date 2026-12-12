@@ -11,6 +11,9 @@ export const PRINT_REFERENCE_CONTROL_API = 8;
 export const TRAVEL_RATE_CONTROL_API = 9;
 export const HIGH_TRAVEL_RATE_CONTROL_API = 10;
 export const COLOR_CONTROL_API = 11;
+export const MARKER_PALETTE_CONTROL_API = 12;
+// Kept in sync with the controller's color pass alphabet. CMYK codes are reserved.
+export const MARKER_PASS_CODES = '0123456789ABDEFGHIJLNOPQRSTUVWXZabcdefghijklmnopqrstuvwxyz';
 export const CMYK_INKS = [
   { code: 'Y', name: 'Yellow', angle: 0 },
   { code: 'M', name: 'Magenta', angle: 75 },
@@ -26,6 +29,16 @@ export function opening(wall, { side, top } = METRICS) {
 export function frame(item, wall) {
   const height = item.width / item.ratio;
   return { x: item.x, y: wall.drop - item.bottom - height, width: item.width, height };
+}
+
+export function rotationFor(item, { x, y, width, height }) {
+  const angle = Number.isFinite(item.rotation) ? item.rotation : 0;
+  const radians = angle * Math.PI / 180;
+  return { angle, radians, cx: x + width / 2, cy: y + height / 2, cos: Math.cos(radians), sin: Math.sin(radians) };
+}
+
+export function rotatePoint(x, y, { cx, cy, cos, sin }) {
+  return [cx + cos * (x - cx) - sin * (y - cy), cy + sin * (x - cx) + cos * (y - cy)];
 }
 
 export function zoomView(view, focus, factor, span) {
@@ -49,6 +62,41 @@ export function drawingView(strokes, span) {
   const width = Math.max(span / 12, right - left + 2 * pad);
   const height = Math.max(span / 12, bottom - top + 2 * pad);
   return [(left + right - width) / 2, (top + bottom - height) / 2, width, height];
+}
+
+export function artworkView(items, wall) {
+  const box = opening(wall);
+  const corners = [];
+  for (const item of items) {
+    const placement = frame(item, wall);
+    const { x, y, width, height } = placement;
+    const rotation = rotationFor(item, placement);
+    const points = [[x, y], [x + width, y], [x + width, y + height], [x, y + height]];
+    corners.push(clipFrame(rotation.angle ? points.map(([px, py]) => rotatePoint(px, py, rotation)) : points, box));
+  }
+  return drawingView(corners, wall.span);
+}
+
+function clipFrame(points, box) {
+  for (const [axis, limit, direction] of [[0, box.left, 1], [0, box.right, -1], [1, box.top, 1], [1, box.bottom, -1]]) {
+    if (!points.length) break;
+    const visible = [];
+    let start = points.at(-1);
+    for (const end of points) {
+      const startIn = direction * (start[axis] - limit) > 0;
+      const endIn = direction * (end[axis] - limit) > 0;
+      if (startIn !== endIn) {
+        const progress = (limit - start[axis]) / (end[axis] - start[axis]);
+        const intersection = start.map((coordinate, index) => coordinate + (end[index] - coordinate) * progress);
+        intersection[axis] = limit;
+        visible.push(intersection);
+      }
+      if (endIn) visible.push(end);
+      start = end;
+    }
+    points = visible;
+  }
+  return points;
 }
 
 // Artwork is stored in paint order, with the front layer last.
@@ -235,20 +283,22 @@ export function compileDrawing(strokes, box, homeY = METRICS.homeY) {
   return { strokes: plotted, commands };
 }
 
-export function compileColorDrawing(separations, wall) {
+export function compileColorDrawing(separations, wall, { inks = CMYK_INKS, previewOnly = false, markerPalette = false } = {}) {
   const box = opening(wall);
   const strokes = [];
   const passes = [];
   const bodies = [];
   const measures = { drawMm: 0, travelMm: 0, motorMm: 0, penTransitions: 0, travelLegs: [] };
   const home = drawingHome(box);
-  for (const { code } of CMYK_INKS) {
+  for (const { code, name, color } of inks) {
     const clipped = clipStrokes(separations[code], box);
     const routed = orderStrokes(clipped, home);
     const pass = compileDrawing(routed, box);
     if (!pass.commands) continue;
-    bodies.push(`c${code}\n${pass.commands.split('\n').slice(2).join('\n')}`);
-    passes.push({ code, count: pass.strokes.length });
+    const commandCode = markerPalette ? MARKER_PASS_CODES[passes.length] : code;
+    if (!previewOnly && !commandCode) throw new Error(`A print can use up to ${MARKER_PASS_CODES.length} markers with printable strokes.`);
+    if (!previewOnly) bodies.push(`c${commandCode}\n${pass.commands.split('\n').slice(2).join('\n')}`);
+    passes.push({ code, count: pass.strokes.length, ...(color ? { name, color } : {}), ...(markerPalette && !previewOnly ? { commandCode } : {}) });
     for (const stroke of pass.strokes) strokes.push(stroke);
     const stats = drawingMeasures(pass.strokes, wall);
     measures.drawMm += stats.drawMm;

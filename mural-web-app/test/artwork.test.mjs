@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { colorZigzagSeparations, generate, readArtworkFile } from '../artwork.mjs';
+import { colorZigzagSeparations, generate, markerPreviewError, readArtworkFile, searchMarkerCombinations } from '../artwork.mjs';
 import { moveArtwork } from '../drawing.mjs';
 
 test('raster imports verify the format and keep a cloneable image and its aspect ratio', async t => {
@@ -147,6 +147,39 @@ test('CMYK zigzag generates angled ink passes and lifts through a white gap', as
     Math.abs(path[0][1] - path.at(-1)[1]) > 15));
 });
 
+test('an optional CMYK outline adds a black pass even for saturated yellow artwork', async t => {
+  globalThis.Image = class { async decode() {} };
+  const canvas = { getContext() {
+    return {
+      fillRect() {},
+      drawImage() {},
+      getImageData() {
+        const data = new Uint8ClampedArray(canvas.width * canvas.height * 4).fill(255);
+        for (let y = 28; y < 56; y++) {
+          for (let x = 28; x < 56; x++) data[(y * canvas.width + x) * 4 + 2] = 0;
+        }
+        return { data };
+      },
+    };
+  } };
+  globalThis.document = { createElement: () => canvas };
+  t.after(() => { delete globalThis.document; delete globalThis.Image; });
+
+  for (const mode of ['cmyk', 'cmyk-zigzag']) {
+    const project = { wall: { span: 200, drop: 170 }, mode, spacing: 5, items: [
+      { image: new Blob(['yellow square'], { type: 'image/png' }), x: -60, width: 120, bottom: 0, ratio: 1 },
+    ] };
+    const original = await generate(project);
+    const outlined = await generate({ ...project, generation: { [mode]: { blackOutline: true } } });
+    assert.deepEqual(original.passes.map(({ code }) => code), ['Y']);
+    assert.deepEqual(outlined.passes.map(({ code }) => code), ['Y', 'K']);
+    assert.deepEqual(outlined.strokes.slice(0, original.strokes.length), original.strokes);
+    const borders = outlined.strokes.slice(original.strokes.length);
+    assert.equal(borders.length, 1);
+    assert.deepEqual(borders[0][0], borders[0].at(-1));
+  }
+});
+
 test('a single CMYK zigzag changes amplitude as the ink tone changes along the row', () => {
   const width = 160, rows = 48;
   const data = new Uint8ClampedArray(width * rows * 4);
@@ -172,6 +205,108 @@ test('a single CMYK zigzag changes amplitude as the ink tone changes along the r
   const dark = peakToPeak(row.filter(([x]) => x > 10));
   assert.ok(light > 0.5);
   assert.ok(dark > 3.5 * light);
+});
+
+test('marker palette previews assign each colored region to one selected marker', async t => {
+  const red = { id: 'red', name: 'Cherry red', color: '#df2038' };
+  const green = { id: 'green', name: 'Forest green', color: '#147849' };
+  const cyan = { id: 'cyan', name: 'Cyan', color: '#00a7d8' };
+  let left = [223, 32, 56, 255];
+  let right = [20, 120, 73, 255];
+  globalThis.Image = class { async decode() {} };
+  const canvas = { getContext() {
+    return {
+      fillRect() {},
+      drawImage() {},
+      getImageData() {
+        const data = new Uint8ClampedArray(canvas.width * canvas.height * 4).fill(255);
+        for (let y = 20; y < 126; y++) {
+          for (let x = 14; x < 52; x++) data.set(left, (y * canvas.width + x) * 4);
+          for (let x = 104; x < 148; x++) data.set(right, (y * canvas.width + x) * 4);
+        }
+        return { data };
+      },
+    };
+  } };
+  globalThis.document = { createElement: () => canvas };
+  t.after(() => { delete globalThis.document; delete globalThis.Image; });
+
+  const project = { wall: { span: 200, drop: 170 }, spacing: 5, mode: 'marker-palette', markers: [red, green, cyan], items: [
+    { image: new Blob(['marker palette fixture'], { type: 'image/png' }), x: -60, width: 120, bottom: 0, ratio: 1 },
+  ] };
+  const drawing = await generate(project);
+  assert.deepEqual(drawing.commands.split('\n').filter(line => line.startsWith('c')), ['c0', 'c1']);
+  assert.deepEqual(drawing.passes.map(pass => pass.commandCode), ['0', '1']);
+  assert.deepEqual(drawing.passes.map(({ code, name, color }) => ({ id: code, name, color })), [red, green]);
+  assert.ok(drawing.strokes.slice(0, drawing.passes[0].count).flat().every(([x]) => x < -20));
+  assert.ok(drawing.strokes.slice(drawing.passes[0].count).flat().every(([x]) => x > 10));
+  assert.ok(drawing.measures.drawMm > 0);
+  assert.equal((await generate({ ...project, markers: [] })).strokes.length, 0);
+
+  // A blonde midtone in 16 bit M and L previously picked lime as its fallback.
+  left = [220, 195, 4, 255];
+  right = [175, 190, 8, 255];
+  const lime = { id: 'lime', name: 'Lime green', color: '#80c728' };
+  const orange = { id: 'orange', name: 'Orange', color: '#f88b08' };
+  const yellow = { id: 'yellow', name: 'Yellow', color: '#ffd214' };
+  for (const warm of [orange, yellow]) {
+    const fallback = await generate({ ...project, markers: [lime, warm] });
+    assert.deepEqual(fallback.passes.map(({ code }) => code), ['lime', warm.id]);
+    const [limePass] = fallback.passes;
+    assert.ok(fallback.strokes.slice(0, limePass.count).flat().every(([x]) => x > 10));
+    assert.ok(fallback.strokes.slice(limePass.count).flat().every(([x]) => x < -20));
+  }
+
+  left = [230, 122, 147, 255];
+  right = [227, 41, 82, 255];
+  const primary = { id: 'primary', name: 'Red', color: '#e32952' };
+  const pink = { id: 'pink', name: 'Pink', color: '#ee587c' };
+  const tinted = await generate({ ...project, spacing: 2, markers: [primary, pink] });
+  assert.deepEqual(tinted.passes.map(({ code }) => code), [primary.id]);
+  const points = tinted.strokes.flat();
+  assert.ok(points.some(([x]) => x < -20), 'use red for its own highlight');
+  assert.ok(points.filter(([x]) => x < -20).length / 38 < points.filter(([x]) => x > 10).length / 44,
+    'cover less area in the highlight than in the solid red region');
+
+  left = [3, 91, 187, 255];
+  const blue = { id: 'blue', name: 'Blue', color: '#035bbb' };
+  const black = { id: 'black', name: 'Black', color: '#242424' };
+  const wide = await generate({ ...project, spacing: 20, markers: [primary, blue, black] });
+  assert.deepEqual(wide.passes.map(({ code }) => code), [primary.id, blue.id]);
+
+  left = [100, 150, 216, 255];
+  right = [230, 122, 147, 255];
+  const palette = { ...project, spacing: 2, markers: [primary, blue, black] };
+  const base = await generate(palette);
+  for (const setting of [{ brightness: 25 }, { contrast: 50 }, { blackPoint: 30 }, { whitePoint: 75 }, { gamma: 2 }]) {
+    const tuned = await generate({ ...palette, generation: { 'marker-palette': setting } });
+    assert.deepEqual(tuned.passes.map(({ code }) => code), [primary.id, blue.id]);
+    assert.notEqual(tuned.commands, base.commands, `${Object.keys(setting)[0]} should change the printed coverage`);
+    const [redPass] = tuned.passes;
+    assert.ok(tuned.strokes.slice(0, redPass.count).flat().every(([x]) => x > 10));
+    assert.ok(tuned.strokes.slice(redPass.count).flat().every(([x]) => x < -20));
+  }
+});
+
+test('marker comparison finds the best combinations independently at each marker count', async () => {
+  const costs = [[3, 3, 3, 3], [0, 0, 9, 9], [9, 9, 0, 0]];
+  const { exact, combinations } = await searchMarkerCombinations(costs, [100, 100, 100, 100], [1, 1, 1, 1], 2);
+  assert.equal(exact, true);
+  assert.deepEqual(combinations.find(indices => indices.length === 1), [0]);
+  assert.deepEqual(combinations.find(indices => indices.length === 2), [1, 2]);
+  assert.equal(combinations.length, 6);
+});
+
+test('the comparison scores the actual coverage of a marker tint', () => {
+  const yellow = new Uint8ClampedArray([255, 255, 234, 255]);
+  const sparseYellow = new Uint8ClampedArray([255, 255, 0, 45]);
+  const solidYellow = new Uint8ClampedArray([255, 255, 0, 255]);
+  const sparseLime = new Uint8ClampedArray([128, 199, 40, 45]);
+  const blank = new Uint8ClampedArray([0, 0, 0, 0]);
+  const yellowError = markerPreviewError(yellow, sparseYellow);
+  assert.ok(yellowError < markerPreviewError(yellow, solidYellow));
+  assert.ok(yellowError < markerPreviewError(yellow, sparseLime));
+  assert.ok(yellowError < markerPreviewError(yellow, blank));
 });
 
 test('Finitecurve inverts the artwork before adding the white wall', async t => {

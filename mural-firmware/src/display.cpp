@@ -1,4 +1,5 @@
 #include "display.h"
+#include "color_pass.h"
 #include "board.h"
 #include <Adafruit_SSD1306.h>
 
@@ -88,8 +89,9 @@ void Display::showDrawingStopped() {
 }
 
 void Display::showMarkerChange(char ink) {
+    const int marker = ColorPass::position(ColorPass::markerPalette, ink);
     const char* color = ink == 'Y' ? "Yellow" : ink == 'M' ? "Magenta" : ink == 'C' ? "Cyan" : "Black";
-    String lines[] = {"Change marker", color, "See Mural Studio"};
+    String lines[] = {"Change marker", marker >= 0 ? "Marker " + String(marker + 1) : String(color), "See Mural Studio"};
     drawLines(lines, 3);
 }
 

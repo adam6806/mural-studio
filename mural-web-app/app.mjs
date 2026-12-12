@@ -1,7 +1,7 @@
 import * as records from './storage.mjs';
-import { opening, frame, pathPreview, moveArtwork, estimateRunSeconds, drawingHome, travelMoves, printTimeline, zoomView, drawingView, DEFAULT_TRAVEL, TRAVEL_LIMITS, CMYK_INKS } from './drawing.mjs';
-import { readArtworkFile, artworkUrl, generate, generationSettings, generationOptions } from './artwork.mjs';
-import { modal, closeModal, canOpenPrint, botPulleyDiameter, initializeBot, printProject, showBotControls, showStorage, botHost, printProgress, stopPrint, printMarker } from './printer.mjs';
+import { opening, frame, rotationFor, pathPreview, moveArtwork, estimateRunSeconds, drawingHome, travelMoves, printTimeline, zoomView, drawingView, artworkView, DEFAULT_TRAVEL, TRAVEL_LIMITS, CMYK_INKS, MARKER_PASS_CODES } from './drawing.mjs';
+import { readArtworkFile, artworkUrl, generate, generationSettings, generationOptions, compareMarkerPalettes } from './artwork.mjs';
+import { modal, closeModal, canOpenPrint, canPrintMarkerPalette, botPulleyDiameter, initializeBot, printProject, showBotControls, showStorage, botHost, printProgress, stopPrint, printMarker } from './printer.mjs';
 
 const main = document.querySelector('#main');
 const byId = id => document.getElementById(id);
@@ -26,14 +26,20 @@ const button = (label, action, className) => {
 };
 
 let project;
+let markerCatalog = [];
 let selected;
 let mode = 'layout';
 let revision = 0;
 let rendered;
 let generating;
+let previewWork = Promise.resolve();
+let sliderEdit;
+let sliderDrawing;
 let route = 0;
 let pageLifetime;
 let viewport;
+let fitPreviewWhenReady = false;
+let aligningBackground = false;
 let drag;
 let draggedLayer;
 let noticeTimer;
@@ -94,7 +100,7 @@ function projectGraphic(item) {
     defs.append(clip);
     const artworkLayer = svg('g', { 'clip-path': `url(#${clipId})` });
     for (const artwork of item.items) {
-      artworkLayer.append(svg('image', { ...frame(artwork, item.wall), href: imageFor(artwork) }));
+      artworkLayer.append(svg('image', { ...imagePlacement(artwork, item.wall), href: imageFor(artwork) }));
     }
     graph.append(defs, artworkLayer);
   }
@@ -116,14 +122,16 @@ function confirmDelete(store, item, kind) {
   const view = modal(`<div class="modal-head"><h2 id="modal-title">Delete ${kind}?</h2></div>
     <p data-delete-message></p><p role="status"></p>
     <div class="modal-actions"><button type="button" data-close autofocus>Cancel</button><button type="button" class="danger" data-delete>Delete ${kind}</button></div>`);
-  view.querySelector('[data-delete-message]').textContent = store === 'walls'
-    ? `Delete “${item.name}” from Wall setups? Existing projects keep their saved measurements.`
-    : `Delete the saved project “${item.name}” and its artwork?`;
+  const description = store === 'walls' ? `Delete “${item.name}” from Wall setups? Existing projects keep their saved measurements.` :
+    store === 'markers' ? `Delete “${item.name}” from Colors? Existing projects keep their saved swatches.` :
+    `Delete the saved project “${item.name}” and its artwork?`;
+  view.querySelector('[data-delete-message]').textContent = description;
   const remove = view.querySelector('[data-delete]');
   remove.addEventListener('click', async () => {
     remove.disabled = true;
     try {
-      await records.remove(store, item.id);
+      if (store === 'markers') await records.removeMarker(item.id);
+      else await records.remove(store, item.id);
       if (!remove.isConnected || token !== route) return;
       closeModal();
       await navigate();
@@ -170,6 +178,61 @@ async function showWalls(token) {
     grid.append(removableCard(card, 'walls', wall, 'wall setup'));
   }
   section.append(grid);
+}
+
+function markerSwatch(color, className) {
+  const swatch = svg('svg', { class: className, viewBox: '0 0 20 20', preserveAspectRatio: 'none', 'aria-hidden': 'true' });
+  swatch.append(svg('rect', { width: 20, height: 20, fill: color }));
+  return swatch;
+}
+
+async function showColors(token) {
+  const markers = await records.listMarkers();
+  if (token !== route) return;
+  const section = heading('Colors', 'Manage your markers and their swatches. The starting colors are estimates from your marker photo.', 'Add marker', () => markerForm());
+  if (!markers.length) return empty(section, 'No markers yet', 'Add a marker and choose a swatch for its ink.');
+  const grid = $('div', null, 'cards');
+  for (const marker of markers.sort((a, b) => a.name.localeCompare(b.name))) {
+    const edit = button('', () => markerForm(marker), 'card-content');
+    edit.setAttribute('aria-label', `Edit marker ${marker.name}`);
+    const visual = $('div', null, 'card-visual');
+    visual.append(markerSwatch(marker.color, 'marker-color'));
+    const info = $('div', null, 'card-info');
+    info.append($('h2', marker.name), $('p', marker.color.toUpperCase(), 'muted'));
+    edit.append(visual, info);
+    const card = removableCard(edit, 'markers', marker, 'marker');
+    card.classList.add('marker-card');
+    grid.append(card);
+  }
+  section.append(grid);
+}
+
+function markerForm(marker) {
+  const token = route;
+  const view = modal(`<form><div class="modal-head"><h2 id="modal-title">${marker ? 'Edit marker' : 'Add marker'}</h2><button data-close type="button" aria-label="Close">×</button></div>
+    <label class="field">Marker name<input name="name" required maxlength="80"></label>
+    <label class="field">Ink swatch<input name="color" type="color"></label>
+    <p role="status"></p><div class="modal-actions"><button class="primary" type="submit">Save marker</button></div></form>`);
+  const form = view.querySelector('form');
+  form.elements.name.value = marker?.name ?? '';
+  form.elements.color.value = marker?.color ?? '#242424';
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    const name = form.elements.name.value.trim();
+    const status = form.querySelector('[role="status"]');
+    if (!name) { status.textContent = 'Enter a marker name.'; return; }
+    const save = form.querySelector('[type="submit"]');
+    save.disabled = true;
+    try {
+      await records.saveMarker({ id: marker?.id ?? crypto.randomUUID(), name, color: form.elements.color.value });
+      if (!form.isConnected || token !== route) return;
+      closeModal();
+      await navigate();
+    } catch (error) {
+      status.textContent = error.message;
+      save.disabled = false;
+    }
+  });
 }
 
 function wallForm(wall, after) {
@@ -262,10 +325,12 @@ function persist() {
   return pendingSave;
 }
 
-function changed({ geometry = true } = {}) {
+function changed({ geometry = true, keepPreview = false } = {}) {
   revision++;
   project.finalized = false;
   project.thumbnail = '';
+  sliderEdit = null;
+  sliderDrawing = keepPreview && mode === 'preview' ? (sliderDrawing ?? rendered) : null;
   if (geometry) rendered = null;
   persist();
   refreshActions();
@@ -292,6 +357,7 @@ function artRows() {
     row.id = `layer-${artwork.id}`;
     row.classList.toggle('selected', selected === artwork.id);
     const select = button(artwork.name, () => {
+      aligningBackground = false;
       selected = artwork.id;
       setMode('layout');
       artRows();
@@ -389,30 +455,154 @@ async function importFiles(files) {
   });
   project.items.push(...ready);
   if (project.mode === 'path' && ready.some(artwork => artwork.image)) project.mode = 'zigzag';
+  aligningBackground = false;
   selected = ready.at(-1).id;
   setMode('layout');
   changed();
   refreshEditor();
 }
 
+function refreshBackgroundControls() {
+  const photo = project.background;
+  byId('background-section').hidden = mode !== 'layout';
+  byId('add-background').textContent = photo ? 'Replace photo' : 'Add photo';
+  byId('background-controls').hidden = !photo;
+  if (!photo) return;
+  byId('show-background').checked = photo.visible;
+  const opacity = byId('background-opacity');
+  opacity.value = photo.opacity;
+  opacity.disabled = !photo.visible;
+  opacity.setAttribute('aria-valuetext', `${photo.opacity}%`);
+  byId('background-opacity-value').value = `${photo.opacity}%`;
+  const align = byId('align-background');
+  align.disabled = !photo.visible;
+  align.textContent = aligningBackground ? 'Done aligning' : 'Align photo';
+  byId('background-alignment-hint').hidden = !aligningBackground;
+}
+
+async function importBackground(file) {
+  const target = project;
+  const token = route;
+  try {
+    const photo = await readArtworkFile(file);
+    if (project !== target || token !== route) return;
+    if (!photo.image) throw new Error('Choose a JPEG or PNG photo.');
+    const { span, drop } = project.wall;
+    const width = Math.min(span, drop * photo.ratio);
+    if (project.background) forgetImage(project.background.id);
+    project.background = { ...photo, id: crypto.randomUUID(), width, x: -width / 2,
+      bottom: (drop - width / photo.ratio) / 2, opacity: 45, visible: true };
+    aligningBackground = true;
+    viewport = null;
+    setMode('layout');
+    persist();
+  } catch (error) {
+    if (project === target && token === route) notice(error.message);
+  }
+}
+
+function bindBackgroundControls() {
+  const file = byId('background-file');
+  const add = byId('add-background');
+  add.addEventListener('click', () => file.click());
+  file.addEventListener('change', async () => {
+    const photo = file.files[0];
+    file.value = '';
+    if (!photo) return;
+    add.disabled = true;
+    try { await importBackground(photo); }
+    finally { add.disabled = false; }
+  });
+  byId('show-background').addEventListener('change', event => {
+    project.background.visible = event.target.checked;
+    if (!project.background.visible) aligningBackground = false;
+    refreshBackgroundControls();
+    board();
+    persist();
+  });
+  const opacity = byId('background-opacity');
+  opacity.addEventListener('input', () => {
+    project.background.opacity = opacity.valueAsNumber;
+    refreshBackgroundControls();
+    board();
+  });
+  opacity.addEventListener('change', persist);
+  byId('align-background').addEventListener('click', () => {
+    aligningBackground = !aligningBackground;
+    refreshBackgroundControls();
+    board();
+  });
+  byId('remove-background').addEventListener('click', () => {
+    forgetImage(project.background.id);
+    delete project.background;
+    aligningBackground = false;
+    refreshBackgroundControls();
+    board();
+    persist();
+    add.focus();
+  });
+}
+
 function appendRect(parent, geometry, className) {
   parent.append(svg('rect', { ...geometry, class: className }));
+}
+
+function imagePlacement(item, wall) {
+  const geometry = frame(item, wall);
+  const { angle, cx, cy } = rotationFor(item, geometry);
+  return angle ? { ...geometry, transform: `rotate(${angle} ${cx} ${cy})` } : geometry;
+}
+
+function imageHandles(item, wall, pixel) {
+  const { x, y, width, height, transform } = imagePlacement(item, wall);
+  const handles = svg('g', transform ? { transform } : {});
+  appendRect(handles, { x, y, width, height }, 'selection');
+  const size = Math.max(5, 11 * pixel);
+  const offset = size / 2 + 7 * pixel;
+  for (const [corner, signX, signY] of [['nw', -1, -1], ['ne', 1, -1], ['sw', -1, 1], ['se', 1, 1]]) {
+    const left = signX < 0 ? x : x + width;
+    const top = signY < 0 ? y : y + height;
+    const rotate = svg('g', { transform: `translate(${left + signX * offset} ${top + signY * offset}) scale(${pixel})`,
+      class: drag?.rotate === corner ? 'rotation-handle active' : 'rotation-handle' });
+    const title = svg('title');
+    title.textContent = 'Drag to rotate. Hold Shift to snap to 15°.';
+    rotate.append(title, svg('circle', { r: 13, class: 'rotation-hit', 'data-rotate': corner, 'data-item': item.id }),
+      svg('circle', { r: 10, class: 'rotation-symbol rotation-disc' }),
+      svg('path', { d: 'M5 -5v4H1m4 0a5 5 0 1 0 0 3', class: 'rotation-symbol rotation-arrow' }));
+    handles.append(rotate, svg('rect', { x: left - size / 2, y: top - size / 2, width: size, height: size,
+      class: 'resize-handle', 'data-handle': corner, 'data-item': item.id }));
+  }
+  return handles;
 }
 
 function inkGroups({ strokes, passes }) {
   if (!passes?.length) return [{ strokes }];
   let start = 0;
-  return passes.map(({ code, count }) => {
-    const group = { code, strokes: strokes.slice(start, start + count) };
-    start += count;
+  return passes.map(pass => {
+    const group = { ...pass, strokes: strokes.slice(start, start + pass.count) };
+    start += pass.count;
     return group;
   });
 }
 
-function inkPath(strokes, code, className = 'pen-stroke') {
+function previewInkGroups(drawing) {
+  const groups = inkGroups(drawing);
+  const choice = byId('ink-preview').value;
+  const selectedGroup = groups.find(({ code }) => code === choice);
+  return selectedGroup ? [selectedGroup] : groups;
+}
+
+function previewDrawingView(drawing) {
+  const groups = previewInkGroups(drawing);
+  const strokes = groups.length === 1 ? groups[0].strokes : drawing.strokes;
+  return drawingView(strokes, project.wall.span);
+}
+
+function inkPath(strokes, code, className = 'pen-stroke', color) {
   return svg('path', {
     d: pathPreview(strokes), class: className,
-    ...(code ? { 'data-ink': code } : { 'vector-effect': 'non-scaling-stroke' }),
+    ...(color ? { stroke: color, 'data-marker': code, 'vector-effect': 'non-scaling-stroke' } :
+      code ? { 'data-ink': code } : { 'vector-effect': 'non-scaling-stroke' }),
   });
 }
 
@@ -421,6 +611,7 @@ function board() {
   if (!stage || !project) return;
   const wall = project.wall;
   const box = opening(wall);
+  const photo = mode === 'layout' && project.background?.visible ? project.background : null;
   const pad = wall.span * 0.062;
   const pinRadius = pad * 0.125;
   const topInset = pinRadius + pad * 0.035;
@@ -436,17 +627,14 @@ function board() {
   appendRect(layers, printable, 'drawing-paper');
   const artworkLayer = svg('g', { 'clip-path': 'url(#drawing-window)' });
   if (mode === 'preview') {
-    if (rendered) {
+    const drawing = sliderDrawing ?? rendered;
+    if (drawing) {
       if (project.mode === 'cmyk-zigzag') artworkLayer.classList.add('zigzag-preview');
-      const choice = byId('ink-preview').value;
-      const groups = inkGroups(rendered);
-      const selectedInk = groups.some(({ code }) => code === choice) ? choice : '';
-      for (const group of groups) {
-        if (selectedInk && group.code !== selectedInk) continue;
+      for (const group of previewInkGroups(drawing)) {
         if (byId('show-travel').checked) {
           layers.append(svg('path', { d: pathPreview(travelMoves(group.strokes, drawingHome(box))), class: 'pen-travel', 'vector-effect': 'non-scaling-stroke' }));
         }
-        artworkLayer.append(inkPath(group.strokes, group.code));
+        artworkLayer.append(inkPath(group.strokes, group.code, 'pen-stroke', group.color));
       }
     }
   } else {
@@ -455,31 +643,38 @@ function board() {
     defs.append(grid);
     layers.append(svg('rect', { ...printable, fill: 'url(#canvas-grid)' }));
     for (const artwork of project.items) {
-      const geometry = frame(artwork, wall);
+      const geometry = imagePlacement(artwork, wall);
       artworkLayer.append(svg('image', { ...geometry, href: imageFor(artwork), 'pointer-events': 'none' }));
       artworkLayer.append(svg('rect', { ...geometry, 'data-item': artwork.id, class: 'art-hit' }));
     }
   }
   layers.append(artworkLayer);
-  appendRect(layers, printable, 'opening-edge');
-  layers.append(svg('line', { x1: -wall.span / 2, x2: wall.span / 2, y1: 0, y2: 0, class: 'pin-line' }));
+  if (photo) {
+    const placement = imagePlacement(photo, wall);
+    layers.append(svg('image', { ...placement, href: imageFor(photo), opacity: photo.opacity / 100,
+      'pointer-events': 'none' }));
+    if (aligningBackground) appendRect(layers, { ...placement, 'data-item': photo.id }, 'art-hit');
+    const boundary = `M${-wall.span / 2} 0H${wall.span / 2}V${wall.drop}H${-wall.span / 2}Z`;
+    const window = `M${box.left} ${box.top}H${box.right}V${box.bottom}H${box.left}Z`;
+    layers.append(svg('path', { d: `${boundary} ${window}`, class: 'photo-exclusions', 'fill-rule': 'evenodd',
+      opacity: photo.opacity / 100 }));
+  }
+  const guides = svg('g', { 'pointer-events': 'none', opacity: photo?.opacity ? 0.8 : 1 });
+  appendRect(guides, printable, 'opening-edge');
+  guides.append(svg('line', { x1: -wall.span / 2, x2: wall.span / 2, y1: 0, y2: 0, class: 'pin-line' }));
   const pinLabel = svg('text', { x: 0, y: pad * 0.54, 'font-size': pad * 0.34, class: 'pin-label' });
   pinLabel.textContent = `${units(wall.span)} between pins`;
-  layers.append(pinLabel);
-  for (const x of [-wall.span / 2, wall.span / 2]) layers.append(svg('circle', { cx: x, cy: 0, r: pinRadius, class: 'pin' }));
-  const item = mode === 'layout' && project.items.find(entry => entry.id === selected);
+  guides.append(pinLabel);
+  for (const x of [-wall.span / 2, wall.span / 2]) guides.append(svg('circle', { cx: x, cy: 0, r: pinRadius, class: 'pin' }));
+  layers.append(guides);
+  const item = mode === 'layout' && (aligningBackground ? photo : project.items.find(entry => entry.id === selected));
   if (item) {
-    const { x, y, width, height } = frame(item, wall);
-    appendRect(layers, { x, y, width, height }, 'selection');
-    const scale = (stage.getBoundingClientRect().width || 600) / view[2];
-    const size = Math.max(5, 11 / scale);
-    for (const [corner, left, top] of [['nw', x, y], ['ne', x + width, y], ['sw', x, y + height], ['se', x + width, y + height]]) {
-      layers.append(svg('rect', { x: left - size / 2, y: top - size / 2, width: size, height: size,
-        class: 'resize-handle', 'data-handle': corner, 'data-item': item.id }));
-    }
+    const matrix = stage.getScreenCTM();
+    const scale = (matrix && Math.hypot(matrix.a, matrix.b)) || (stage.getBoundingClientRect().width || 600) / view[2];
+    layers.append(imageHandles(item, wall, 1 / scale));
   }
   stage.replaceChildren(defs, layers);
-  byId('board-empty').hidden = project.items.length > 0;
+  byId('board-empty').hidden = project.items.length > 0 || Boolean(photo);
   byId('canvas-size').textContent = `${units(box.width)} × ${units(box.bottom - box.top)} drawable`;
 }
 
@@ -489,42 +684,72 @@ function coordinates(event) {
 }
 
 function beginDrag(event) {
-  const item = project.items.find(entry => entry.id === event.target.dataset.item);
-  if (!item || event.button !== 0 || mode !== 'layout') return;
+  if (event.button !== 0 || mode !== 'layout') return;
+  const { item: id, handle: corner, rotate } = event.target.dataset;
+  const photo = aligningBackground;
+  const item = photo ? project.background : project.items.find(entry => entry.id === id);
+  if (!item || item.id !== id) return;
   const start = coordinates(event);
-  drag = { item, start, geometry: frame(item, project.wall), pointer: event.pointerId, corner: event.target.dataset.handle };
-  selected = item.id;
-  byId('board').setPointerCapture(event.pointerId);
-  artRows();
+  const geometry = frame(item, project.wall);
+  drag = { item, start, geometry, rotation: rotationFor(item, geometry), pointer: event.pointerId, corner, rotate, photo };
+  const stage = byId('board');
+  stage.setPointerCapture(event.pointerId);
+  if (rotate) stage.classList.add('rotating');
+  if (!photo) {
+    selected = item.id;
+    artRows();
+  }
   board();
+}
+
+function resizeArtwork({ item, geometry, rotation, corner }, dx, dy) {
+  const { cx, cy, cos, sin } = rotation;
+  const signX = corner.endsWith('w') ? -1 : 1;
+  const signY = corner.startsWith('n') ? -1 : 1;
+  const alongX = cos * dx + sin * dy;
+  const alongY = -sin * dx + cos * dy;
+  const change = (signX * alongX + signY * alongY / item.ratio) / (1 + 1 / item.ratio ** 2);
+  const width = Math.max(2, Math.min(project.wall.span * 50, geometry.width + change));
+  const height = width / item.ratio;
+  const shiftX = signX * (width - geometry.width) / 2;
+  const shiftY = signY * (height - geometry.height) / 2;
+  item.width = width;
+  item.x = cx + cos * shiftX - sin * shiftY - width / 2;
+  item.bottom = project.wall.drop - (cy + sin * shiftX + cos * shiftY + height / 2);
 }
 
 function moveDrag(event) {
   if (!drag || drag.pointer !== event.pointerId) return;
   const point = coordinates(event);
-  const { item, start, geometry, corner } = drag;
+  const { item, start, geometry, rotation, corner, rotate } = drag;
   const dx = point.x - start.x, dy = point.y - start.y;
   if (Math.abs(dx) + Math.abs(dy) < 0.01) return;
   drag.moved = true;
-  if (!corner) {
+  if (rotate) {
+    const { cx, cy } = rotation;
+    const delta = Math.atan2(point.y - cy, point.x - cx) - Math.atan2(start.y - cy, start.x - cx);
+    const angle = rotation.angle + delta * 180 / Math.PI;
+    const snapped = event.shiftKey ? Math.round(angle / 15) * 15 : angle;
+    item.rotation = ((snapped % 360) + 360) % 360;
+  } else if (corner) {
+    resizeArtwork(drag, dx, dy);
+  } else {
     item.x = geometry.x + dx;
     item.bottom = project.wall.drop - geometry.y - geometry.height - dy;
-  } else {
-    const signX = corner.endsWith('w') ? -1 : 1;
-    const signY = corner.startsWith('n') ? -1 : 1;
-    const change = (signX * dx + signY * dy / item.ratio) / (1 + 1 / (item.ratio ** 2));
-    const width = Math.max(2, Math.min(project.wall.span * 50, geometry.width + change));
-    const height = width / item.ratio;
-    item.width = width;
-    item.x = signX < 0 ? geometry.x + geometry.width - width : geometry.x;
-    const y = signY < 0 ? geometry.y + geometry.height - height : geometry.y;
-    item.bottom = project.wall.drop - y - height;
   }
   board();
 }
 
 function endDrag() {
-  if (drag?.moved) changed();
+  if (drag?.rotate) {
+    byId('board').classList.remove('rotating');
+    const symbol = byId('board').querySelector('.rotation-handle.active');
+    symbol?.classList.remove('active');
+  }
+  if (drag?.moved) {
+    if (drag.photo) persist();
+    else changed();
+  }
   drag = null;
 }
 
@@ -553,6 +778,7 @@ function moveViewport(event) {
   const stage = byId('board');
   const next = wheelView(event, stage, project.wall.span);
   if (!next) return;
+  fitPreviewWhenReady = false;
   viewport = next;
   if (event.ctrlKey) board();
   else stage.setAttribute('viewBox', next.join(' '));
@@ -560,37 +786,44 @@ function moveViewport(event) {
 
 function refreshActions() {
   if (!project || !byId('print')) return;
-  byId('finalize').disabled = !project.items.length || project.finalized;
+  const markerPreview = project.mode === 'marker-palette' && !canPrintMarkerPalette();
+  byId('marker-preview-only').hidden = !markerPreview;
+  byId('finalize').disabled = !!sliderEdit || !project.items.length || project.finalized;
   byId('finalize').textContent = project.finalized ? 'Finalized' : 'Finalize';
-  byId('print').disabled = !project.finalized || !canOpenPrint();
-  byId('print').title = project.finalized ? (canOpenPrint() ? 'Start a new print for this project' : 'Waiting for the bot to be ready') : 'Finalize the project first';
-  byId('export-job').disabled = !rendered?.commands;
+  byId('print').disabled = !!sliderEdit || markerPreview || !project.finalized || !canOpenPrint();
+  byId('print').title = markerPreview ? 'Printing in this mode needs a controller update' :
+    project.finalized ? (canOpenPrint() ? 'Start a new print for this project' : 'Waiting for the bot to be ready') : 'Finalize the project first';
+  byId('export-job').disabled = !!sliderEdit || !rendered?.commands;
   refreshPreviewStats();
 }
 
 function refreshPreviewStats() {
+  const drawing = sliderDrawing ?? rendered;
+  byId('fit-image').disabled = mode === 'preview' ? !drawing?.strokes.length : !artworkView(project.items, project.wall);
   const panel = byId('preview-stats');
-  panel.hidden = mode !== 'preview' || !rendered?.commands;
+  panel.hidden = mode !== 'preview' || !drawing?.strokes.length;
+  byId('preview-runtime').hidden = panel.hidden;
   byId('route-options').hidden = panel.hidden;
   byId('route-legend').hidden = !byId('show-travel').checked;
-  const passes = rendered?.passes ?? [];
+  const passes = drawing?.passes ?? [];
   byId('ink-preview-field').hidden = panel.hidden || !passes.length;
   const picker = byId('ink-preview');
-  if (Array.from(picker.options, option => option.value).slice(1).join('') !== passes.map(pass => pass.code).join('')) {
+  const labels = passes.map((pass, index) => `${index + 1}. ${pass.name ?? CMYK_INKS.find(ink => ink.code === pass.code)?.name ?? pass.code}`);
+  if (picker.options.length !== passes.length + 1 || passes.some((pass, index) =>
+    picker.options[index + 1].value !== pass.code || picker.options[index + 1].text !== labels[index])) {
     const selected = picker.value;
-    picker.replaceChildren(new Option('All passes', ''), ...passes.map(({ code }, index) =>
-      new Option(`${index + 1}. ${CMYK_INKS.find(ink => ink.code === code).name}`, code)));
+    picker.replaceChildren(new Option('All passes', ''), ...passes.map(({ code }, index) => new Option(labels[index], code)));
     picker.value = passes.some(pass => pass.code === selected) ? selected : '';
   }
   if (panel.hidden) return;
-  const { drawMm, travelMm } = rendered.measures;
+  const { drawMm, travelMm } = drawing.measures;
   const distance = mm => mm < 1000 ? `${mm.toLocaleString(undefined, { maximumFractionDigits: 1 })} mm` :
     `${(mm / 1000).toLocaleString(undefined, { maximumFractionDigits: 2 })} m`;
   byId('draw-distance').textContent = distance(drawMm);
   byId('travel-distance').textContent = distance(travelMm);
   byId('total-distance').textContent = distance(drawMm + travelMm);
 
-  const seconds = estimateRunSeconds(rendered.measures, byId('speed').valueAsNumber, botPulleyDiameter(), readTravelSettings());
+  const seconds = estimateRunSeconds(drawing.measures, byId('speed').valueAsNumber, botPulleyDiameter(), readTravelSettings());
   const time = byId('draw-time');
   if (seconds < 59.5) {
     time.textContent = `${Math.max(1, Math.round(seconds))} s`;
@@ -685,6 +918,11 @@ function refreshModeFields() {
     const input = $('input');
     input.id = `mode-option-${key}`;
     row.htmlFor = input.id;
+    const writeSetting = (target, value) => {
+      target.generation ??= {};
+      target.generation[target.mode] ??= {};
+      target.generation[target.mode][key] = value;
+    };
     if (checkbox) {
       input.type = 'checkbox';
       input.checked = options[key];
@@ -701,18 +939,136 @@ function refreshModeFields() {
         output.value = (!input.valueAsNumber && zero) || `${input.value}${unit ?? ''}`;
         input.setAttribute('aria-valuetext', output.value);
       };
-      input.addEventListener('input', updateValue);
+      input.addEventListener('input', () => {
+        updateValue();
+        const value = input.valueAsNumber;
+        updateSliderPreview(draft => writeSetting(draft, value));
+      });
       row.append(label, output, input);
       updateValue();
     }
     input.addEventListener('change', () => {
-      project.generation ??= {};
-      project.generation[project.mode] ??= {};
-      project.generation[project.mode][key] = checkbox ? input.checked : input.valueAsNumber;
-      changed();
+      writeSetting(project, checkbox ? input.checked : input.valueAsNumber);
+      changed({ keepPreview: !checkbox });
     });
     list.append(row);
   }
+}
+
+function updateProjectMarkers(markers) {
+  project.markers = markers;
+  byId('project-marker-count').textContent = `· ${markers.length} selected`;
+  changed();
+}
+
+function refreshProjectMarkers() {
+  const field = byId('project-markers');
+  field.hidden = project.mode !== 'marker-palette';
+  if (field.hidden) return;
+
+  const selected = new Map((project.markers ?? []).map(marker => [marker.id, marker]));
+  const choices = new Map(markerCatalog.map(marker => [marker.id, marker]));
+  for (const [id, marker] of selected) choices.set(id, marker);
+  byId('project-marker-count').textContent = `· ${selected.size} selected`;
+  byId('select-all-markers').disabled = !markerCatalog.length;
+  byId('compare-markers').disabled = !markerCatalog.length || !project.items.length;
+  const list = byId('project-marker-list');
+  list.replaceChildren();
+  if (!choices.size) list.append($('p', 'Add markers in the Colors tab.', 'muted'));
+  for (const marker of [...choices.values()].sort((a, b) => a.name.localeCompare(b.name))) {
+    const row = $('label', '', 'check-field marker-choice');
+    const input = $('input');
+    input.type = 'checkbox';
+    input.checked = selected.has(marker.id);
+    input.addEventListener('change', () => {
+      const others = project.markers.filter(entry => entry.id !== marker.id);
+      updateProjectMarkers(input.checked ? [...others, marker] : others);
+    });
+    row.append(input, markerSwatch(marker.color, 'marker-swatch'), marker.name);
+    list.append(row);
+  }
+}
+
+function renderPaletteChoices(results, source, choices, use) {
+  const original = $('article', '', 'palette-result');
+  source.setAttribute('role', 'img');
+  source.setAttribute('aria-label', 'Original artwork in the drawable area');
+  original.append($('h3', 'Original'), source);
+  results.replaceChildren(original);
+  for (const choice of choices) {
+    const { count, used } = choice;
+    const label = `${count} ${count === 1 ? 'marker' : 'markers'}`;
+    const card = $('article', '', 'palette-result');
+    card.append($('h3', label));
+    results.append(card);
+    if (!choice.canvas) {
+      card.append($('p', 'The finalists at this count produced no visible strokes.', 'muted'));
+      continue;
+    }
+    const swaps = used - 1;
+    const names = choice.markers.map(marker => marker.name).join(', ');
+    choice.canvas.setAttribute('role', 'img');
+    choice.canvas.setAttribute('aria-label', `${label} with ${names}`);
+    const swatches = $('div', '', 'palette-swatches');
+    for (const marker of choice.markers) swatches.append(markerSwatch(marker.color, 'marker-swatch'));
+    const apply = button('Use palette', () => use(choice.markers), 'small');
+    apply.setAttribute('aria-label', `Use ${count}-marker palette`);
+    const active = used === count ? '' : `${used} of ${count} markers used · `;
+    card.append(choice.canvas, $('p', `${active}${swaps} ${swaps === 1 ? 'swap' : 'swaps'}`),
+      $('p', `Color error ${choice.error.toFixed(1)}`, 'muted'), swatches, $('p', names, 'muted'), apply);
+  }
+}
+
+function openPaletteComparison() {
+  const target = project;
+  const view = modal(`<section class="palette-comparison"><div class="modal-head"><h2 id="modal-title">Compare marker palettes</h2><button data-close type="button" aria-label="Close">×</button></div>
+    <form class="palette-form"><label class="field">Maximum markers<input name="limit" type="number" min="1" step="1" required></label><button type="submit">Compare</button></form>
+    <p class="muted">The lowest-error finalist at each count is shown. Lower color error is closer to the original. Previews use estimated 2 mm strokes.</p>
+    <p data-status role="status"></p><div class="palette-results"></div></section>`);
+  const dialog = byId('modal');
+  const controller = new AbortController();
+  dialog.addEventListener('close', () => controller.abort(), { once: true });
+  pageLifetime.signal.addEventListener('abort', () => controller.abort(), { once: true, signal: controller.signal });
+  const { signal } = controller;
+  const form = view.querySelector('form');
+  const input = form.elements.limit;
+  const compare = form.querySelector('[type="submit"]');
+  const status = view.querySelector('[data-status]');
+  const results = view.querySelector('.palette-results');
+  input.max = markerCatalog.length;
+  input.value = Math.min(6, markerCatalog.length);
+
+  async function run() {
+    compare.disabled = true;
+    input.disabled = true;
+    results.replaceChildren();
+    status.textContent = 'Reading the artwork…';
+    try {
+      const result = await compareMarkerPalettes(structuredClone(target), markerCatalog, input.valueAsNumber, {
+        signal, progress: message => { status.textContent = message; },
+      });
+      if (signal.aborted || project !== target) return;
+      renderPaletteChoices(results, result.source, result.choices, markers => {
+        if (signal.aborted || project !== target) return;
+        closeModal();
+        updateProjectMarkers(markers);
+        refreshProjectMarkers();
+        setMode('preview');
+      });
+      status.textContent = !result.choices.some(choice => choice.canvas) ? 'These markers produced no visible strokes.' :
+        result.exact ? 'All combinations within the limit were scored. The finalists were compared as rendered pen paths.' :
+        'Promising combinations from this larger library were scored and the finalists were compared as rendered pen paths.';
+    } catch (error) {
+      if (!signal.aborted) status.textContent = error.message;
+    } finally {
+      if (!signal.aborted) {
+        compare.disabled = false;
+        input.disabled = false;
+      }
+    }
+  }
+  form.addEventListener('submit', event => { event.preventDefault(); if (!compare.disabled) run(); });
+  run();
 }
 
 function refreshEditor() {
@@ -720,14 +1076,71 @@ function refreshEditor() {
   const generation = byId('drawing-mode');
   generation.querySelector('[value="path"]').disabled = project.items.some(item => item.image);
   generation.value = project.mode;
-  byId('line-settings').hidden = !['zigzag', 'hatch', 'cmyk', 'cmyk-zigzag'].includes(project.mode);
+  byId('line-settings').hidden = !['zigzag', 'hatch', 'cmyk', 'cmyk-zigzag', 'marker-palette'].includes(project.mode);
   refreshModeFields();
+  refreshBackgroundControls();
+  refreshProjectMarkers();
   byId('spacing-value').value = `${project.spacing} mm`;
   byId('speed-value').value = `${project.speed} steps/s`;
   if (!rendered) byId('drawing-summary').textContent = 'Open Pen preview to generate the drawing.';
   artRows();
   board();
   refreshActions();
+}
+
+function showPreview(result) {
+  if (fitPreviewWhenReady) {
+    viewport = previewDrawingView(result);
+    fitPreviewWhenReady = false;
+  }
+  const label = result.strokes.length ? `${result.strokes.length.toLocaleString()} strokes` : 'No printable strokes';
+  byId('canvas-status').textContent = label;
+  byId('drawing-summary').textContent = result.note ? `${label}. ${result.note}` : label;
+  refreshActions();
+  board();
+}
+
+function generatePreview(snapshotForRender) {
+  const work = previewWork.then(() => {
+    const snapshot = snapshotForRender();
+    if (snapshot) return generate(snapshot);
+  });
+  previewWork = work.then(() => {}, () => {});
+  return work;
+}
+
+function updateSliderPreview(apply) {
+  if (mode !== 'preview' || !project.items.length) return;
+  if (!sliderEdit) {
+    sliderEdit = { apply };
+    refreshActions();
+  } else sliderEdit.apply = apply;
+  redrawSliderPreview(sliderEdit);
+}
+
+async function redrawSliderPreview(edit) {
+  if (edit.running) return;
+  edit.running = true;
+  try {
+    // Group nearby pointer events and sample the latest value when the renderer is free.
+    await new Promise(resolve => setTimeout(resolve, 90));
+    const drawing = await generatePreview(() => {
+      if (edit !== sliderEdit) return;
+      const apply = edit.apply;
+      edit.apply = null;
+      const draft = structuredClone(project);
+      apply(draft);
+      return draft;
+    });
+    if (edit !== sliderEdit) return;
+    sliderDrawing = drawing;
+    showPreview(drawing);
+  } catch (error) {
+    if (edit === sliderEdit) byId('canvas-status').textContent = error.message;
+  } finally {
+    edit.running = false;
+    if (edit === sliderEdit && edit.apply) redrawSliderPreview(edit);
+  }
 }
 
 async function preview() {
@@ -738,14 +1151,12 @@ async function preview() {
   byId('canvas-status').textContent = 'Generating preview…';
   const promise = (async () => {
     await new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)));
-    const result = await generate(structuredClone(target));
-    if (project !== target || revision !== current) throw new Error('The project changed. Generate the preview again.');
+    const stillCurrent = () => project === target && revision === current;
+    const result = await generatePreview(() => stillCurrent() ? structuredClone(target) : null);
+    if (!stillCurrent()) throw new Error('The project changed. Generate the preview again.');
     rendered = result;
-    const label = result.commands ? `${result.strokes.length.toLocaleString()} strokes` : 'No printable strokes';
-    byId('canvas-status').textContent = label;
-    byId('drawing-summary').textContent = result.note ? `${label}. ${result.note}` : label;
-    board();
-    refreshActions();
+    if (!sliderEdit) sliderDrawing = null;
+    if (!sliderDrawing) showPreview(result);
     return result;
   })();
   generating = { revision: current, promise };
@@ -759,19 +1170,28 @@ async function preview() {
 }
 
 function setMode(view) {
-  mode = view;
+  if (mode !== view) {
+    mode = view;
+    sliderEdit = sliderDrawing = null;
+    if (view === 'preview') aligningBackground = false;
+    fitPreviewWhenReady = view === 'preview' && !rendered && project.items.length > 0;
+    viewport = view === 'preview' && rendered ? previewDrawingView(rendered) : null;
+  }
   for (const name of ['layout', 'preview']) byId(`${name}-view`).setAttribute('aria-pressed', String(name === mode));
   byId('canvas-status').textContent = '';
+  refreshBackgroundControls();
   board();
-  refreshPreviewStats();
+  refreshActions();
   if (view === 'preview' && project.items.length) preview().catch(error => notice(error.message));
 }
 
 async function editProject(id, token) {
-  const entry = await records.get('projects', id);
+  const [entry, markers] = await Promise.all([records.get('projects', id), records.listMarkers().catch(() => [])]);
   if (token !== route) return;
   if (!entry) { location.hash = 'projects'; return; }
   project = entry;
+  markerCatalog = markers;
+  if (project.mode === 'marker-palette') project.markers ??= markers;
   selected = project.items.at(-1)?.id;
   main.replaceChildren(byId('editor-template').content.cloneNode(true));
   byId('project-name').value = project.name;
@@ -786,6 +1206,7 @@ async function editProject(id, token) {
     importFiles([...event.target.files]);
     event.target.value = '';
   });
+  bindBackgroundControls();
   const wrapper = byId('board-wrap');
   wrapper.addEventListener('dragover', event => {
     if (!event.dataTransfer.types.includes('Files')) return;
@@ -802,24 +1223,47 @@ async function editProject(id, token) {
   byId('board').addEventListener('pointermove', moveDrag);
   for (const name of ['pointerup', 'pointercancel', 'lostpointercapture']) byId('board').addEventListener(name, endDrag);
   wrapper.addEventListener('wheel', moveViewport, { passive: false });
-  byId('fit-view').addEventListener('click', () => { viewport = null; board(); });
+  byId('fit-view').addEventListener('click', () => {
+    fitPreviewWhenReady = false;
+    viewport = null;
+    board();
+  });
+  byId('fit-image').addEventListener('click', () => {
+    const drawing = sliderDrawing ?? rendered;
+    const view = mode === 'preview' ? drawing && previewDrawingView(drawing) : artworkView(project.items, project.wall);
+    if (!view) return;
+    viewport = view;
+    board();
+  });
   byId('apply-wall').addEventListener('click', changeWall);
   byId('layout-view').addEventListener('click', () => setMode('layout'));
   byId('preview-view').addEventListener('click', () => setMode('preview'));
   byId('show-travel').addEventListener('change', () => { board(); refreshPreviewStats(); });
   byId('ink-preview').addEventListener('change', board);
-  byId('drawing-mode').addEventListener('change', event => { project.mode = event.target.value; changed(); refreshEditor(); });
+  byId('drawing-mode').addEventListener('change', event => {
+    project.mode = event.target.value;
+    if (project.mode === 'marker-palette') project.markers ??= markerCatalog;
+    changed();
+    refreshEditor();
+  });
+  byId('select-all-markers').addEventListener('click', () => { updateProjectMarkers(markerCatalog); refreshProjectMarkers(); });
+  byId('clear-markers').addEventListener('click', () => { updateProjectMarkers([]); refreshProjectMarkers(); });
+  byId('compare-markers').addEventListener('click', openPaletteComparison);
   for (const key of ['spacing', 'speed']) {
     const input = byId(key);
     const output = byId(`${key}-value`);
     input.value = project[key];
     input.addEventListener('input', () => {
       output.value = `${input.value}${key === 'speed' ? ' steps/s' : ' mm'}`;
+      if (key === 'spacing') {
+        const spacing = input.valueAsNumber;
+        updateSliderPreview(draft => { draft.spacing = spacing; });
+      }
     });
     input.addEventListener('change', () => {
       project[key] = input.valueAsNumber;
       if (key === 'speed' && project.travel) project.travel = readTravelSettings();
-      changed({ geometry: key !== 'speed' });
+      changed({ geometry: key === 'spacing', keepPreview: key === 'spacing' });
     });
   }
   bindTravelSettings();
@@ -828,6 +1272,7 @@ async function editProject(id, token) {
     setMode('preview');
     try {
       const file = await preview();
+      if (sliderEdit) return;
       if (current !== revision || !file.commands) return notice('Place artwork with visible strokes before finalizing.');
       project.finalized = true;
       project.thumbnail = file.passes?.length ? '' : pathPreview(file.strokes.slice(0, 600));
@@ -839,11 +1284,11 @@ async function editProject(id, token) {
     const current = revision;
     try {
       const drawing = await preview();
-      if (current === revision && drawing.commands && project.finalized) printProject(structuredClone(project), drawing);
+      if (!sliderEdit && current === revision && drawing.commands && project.finalized) printProject(structuredClone(project), drawing);
     } catch (error) { notice(error.message); }
   });
   byId('export-job').addEventListener('click', () => {
-    if (!rendered?.commands) return;
+    if (sliderEdit || !rendered?.commands) return;
     const url = URL.createObjectURL(new Blob([rendered.commands], { type: 'text/plain' }));
     const link = $('a');
     link.href = url;
@@ -977,6 +1422,7 @@ function livePrintCanvas(run, signal) {
 
   const { moves, finishedAt } = printTimeline(strokes, home, run.passes);
   const strokeInk = run.passes?.flatMap(({ code, count }) => Array(count).fill(code));
+  const swatches = new Map(run.passes?.filter(pass => pass.color).map(pass => [pass.code, pass.color]));
   let painted = 0;
   let cursor = 0;
   let pendingFrame;
@@ -1000,10 +1446,14 @@ function livePrintCanvas(run, signal) {
       const newInk = [];
       do newInk.push(strokes[painted++]);
       while (painted < strokes.length && value >= finishedAt[painted] && strokeInk?.[painted] === code);
-      completed.append(inkPath(newInk, code));
+      completed.append(inkPath(newInk, code, 'pen-stroke', swatches.get(code)));
     }
     const partial = move.vertex ? [...strokes[move.stroke].slice(0, move.vertex), [x, y]] : [];
-    if (move.ink) {
+    const color = swatches.get(move.ink);
+    if (color) {
+      active.setAttribute('stroke', color);
+      active.setAttribute('data-marker', move.ink);
+    } else if (move.ink) {
       active.setAttribute('data-ink', move.ink);
       active.removeAttribute('vector-effect');
     }
@@ -1032,7 +1482,7 @@ function livePrintCanvas(run, signal) {
   return { stage, controls, update, cancel };
 }
 
-function liveMarkerControls(target, job, signal) {
+function liveMarkerControls(target, job, findMarker, signal) {
   const section = $('section', '', 'live-marker-change');
   const title = $('h2');
   const instructions = $('p', 'Install the next marker with its tip clear of the wall. Test the angle and adjust until the tip just touches.');
@@ -1086,12 +1536,12 @@ function liveMarkerControls(target, job, signal) {
   return {
     section,
     update(sample) {
-      const marker = sample?.waitingForMarker && CMYK_INKS.find(({ code }) => code === sample.ink);
+      const marker = sample?.waitingForMarker && findMarker(sample.ink);
       section.hidden = !marker;
       if (!marker) return;
-      if (marker.code !== ink) {
-        ink = marker.code;
-        title.textContent = `Change marker to ${marker.name.toLowerCase()}`;
+      if (sample.ink !== ink) {
+        ink = sample.ink;
+        title.textContent = `Change marker to ${marker.name}`;
         angle.value = sample.markerAngle >= 0 ? sample.markerAngle : 70;
         message.textContent = '';
         resuming = false;
@@ -1111,6 +1561,13 @@ async function showLivePrint(signal) {
   const activeJob = initial?.state === 'drawing' ? initial.job : undefined;
   const run = savedRun?.host === target && (!activeJob || activeJob === savedRun.job) ? savedRun : null;
   const job = activeJob || run?.job;
+  const markers = new Map(run?.passes?.filter(pass => pass.commandCode).map(pass => [pass.commandCode, pass]));
+  const findMarker = code => {
+    const marker = markers.get(code) ?? CMYK_INKS.find(ink => ink.code === code);
+    if (marker) return marker;
+    const position = typeof code === 'string' && code.length === 1 ? MARKER_PASS_CODES.indexOf(code) : -1;
+    if (position >= 0) return { name: `marker ${position + 1} in the print order` };
+  };
   const page = $('section', '', 'live-page');
   page.append($('h1', run ? `Live print · ${run.name}` : 'Live print'));
   main.replaceChildren(page);
@@ -1153,7 +1610,7 @@ async function showLivePrint(signal) {
   }, 'danger');
   stop.hidden = true;
   controls.append(stop);
-  const marker = liveMarkerControls(target, job, signal);
+  const marker = liveMarkerControls(target, job, findMarker, signal);
   viewer.append(status, progressRow, stopStatus, controls, marker.section);
   if (canvas) {
     controls.append(liveFullscreenButton(viewer, signal));
@@ -1183,7 +1640,7 @@ async function showLivePrint(signal) {
         stopStatus.hidden = true;
         byId('live-nav').hidden = true;
       }
-      const ink = CMYK_INKS.find(({ code }) => code === sample.ink);
+      const ink = findMarker(sample.ink);
       status.textContent = complete ? 'Drawing complete' : stopped ? 'Drawing stopped' :
         stopping ? 'Stopping print…' : sample.waitingForMarker ? 'Paused for marker change' :
           `Drawing${ink ? ` · ${ink.name}` : ''} · Pen ${sample.penDown ? 'down' : 'up'}`;
@@ -1204,6 +1661,7 @@ async function showLivePrint(signal) {
 
 async function navigate() {
   const token = ++route;
+  sliderEdit = null;
   pageLifetime?.abort();
   await pendingSave.catch(() => {});
   if (token !== route) return;
@@ -1211,7 +1669,10 @@ async function navigate() {
   project = null;
   mode = 'layout';
   viewport = null;
+  fitPreviewWhenReady = false;
+  aligningBackground = false;
   rendered = null;
+  sliderDrawing = null;
   drag = null;
   draggedLayer = null;
   revision++;
@@ -1219,19 +1680,20 @@ async function navigate() {
   const [page, id] = (location.hash.slice(1) || 'projects').split('/');
   byId('projects-nav').setAttribute('aria-current', ['projects', 'project'].includes(page) ? 'page' : 'false');
   byId('walls-nav').setAttribute('aria-current', page === 'walls' ? 'page' : 'false');
+  byId('colors-nav').setAttribute('aria-current', page === 'colors' ? 'page' : 'false');
   byId('bot-controls').setAttribute('aria-current', page === 'bot-controls' ? 'page' : 'false');
   byId('bot-storage').setAttribute('aria-current', page === 'storage' ? 'page' : 'false');
   byId('live-nav').setAttribute('aria-current', page === 'live' ? 'page' : 'false');
   try {
     if (page === 'project' && id) await editProject(id, token);
     else if (page === 'walls') await showWalls(token);
+    else if (page === 'colors') await showColors(token);
     else if (page === 'bot-controls') showBotControls(main, pageLifetime.signal, () => records.list('walls'));
     else if (page === 'storage') showStorage(main, pageLifetime.signal);
     else if (page === 'live') await showLivePrint(pageLifetime.signal);
     else await showProjects(token);
   } catch (error) { notice(error.message); }
 }
-
 window.addEventListener('hashchange', navigate);
 document.addEventListener('botstate', refreshActions);
 initializeBot();

@@ -15,6 +15,7 @@
     <nav aria-label="Workspace">
       <a href="#projects" id="projects-nav">Projects</a>
       <a href="#walls" id="walls-nav">Wall setups</a>
+      <a href="#colors" id="colors-nav">Colors</a>
       <a href="#bot-controls" id="bot-controls" hidden>Bot Controls</a>
       <a href="#storage" id="bot-storage" hidden>Storage</a>
       <a href="#live" id="live-nav" hidden>Live print</a>
@@ -31,20 +32,46 @@
         <div class="editor-actions"><span id="save-state" class="muted" aria-live="polite"></span><button id="finalize" type="button">Finalize</button><button id="print" class="primary" type="button" disabled>Print</button></div>
       </div>
       <div class="editor-body">
-        <aside class="layers">
-          <div class="panel-head"><h2>Layers</h2><button id="add-artwork" type="button" class="small" aria-label="Add artwork">+ Add</button></div>
+        <aside class="layers" aria-labelledby="layers-title" tabindex="0">
+          <div class="panel-head"><h2 id="layers-title">Layers</h2><button id="add-artwork" type="button" class="small" aria-label="Add artwork">+ Add</button></div>
           <input id="artwork-files" type="file" accept=".svg,.jpg,.jpeg,.png,image/svg+xml,image/jpeg,image/png" multiple hidden>
           <ul id="artwork-list" class="artwork-list" aria-label="Artwork layers, front to back"></ul>
           <div class="panel-section"><h2>Wall setup</h2><p id="project-wall"></p><button id="apply-wall" type="button">Change wall setup</button></div>
+          <div id="background-section" class="panel-section">
+            <h2>Wall photo</h2>
+            <input id="background-file" type="file" accept=".jpg,.jpeg,.png,image/jpeg,image/png" hidden>
+            <button id="add-background" type="button">Add photo</button>
+            <div id="background-controls" hidden>
+              <label class="check-field"><input id="show-background" type="checkbox"> Show photo</label>
+              <label class="field" for="background-opacity">Photo opacity <output id="background-opacity-value" aria-hidden="true"></output><input id="background-opacity" type="range" min="0" max="100" step="1" value="45"></label>
+              <div class="background-actions"><button id="align-background" type="button">Align photo</button><button id="remove-background" type="button">Remove photo</button></div>
+              <p id="background-alignment-hint" class="muted" hidden>Drag to move the photo. Resize at a corner or rotate just outside it.</p>
+            </div>
+          </div>
         </aside>
         <section class="work-area" aria-label="Wall canvas">
-          <div class="canvas-toolbar"><div class="segmented" aria-label="Canvas view"><button id="layout-view" type="button" aria-pressed="true">Layout</button><button id="preview-view" type="button" aria-pressed="false">Pen preview</button></div><button id="fit-view" class="quiet" type="button">Fit wall</button></div>
+          <div class="canvas-toolbar">
+            <div class="segmented" aria-label="Canvas view"><button id="layout-view" type="button" aria-pressed="true">Layout</button><button id="preview-view" type="button" aria-pressed="false">Pen preview</button></div>
+            <div class="canvas-fit-controls">
+              <button id="fit-view" class="quiet" type="button">Fit wall</button>
+              <button id="fit-image" class="quiet" type="button" disabled>Fit image</button>
+              <div id="preview-runtime" class="preview-runtime" title="Includes pen lifts, travel between strokes, and the return home" hidden>
+                Estimated run time <strong id="draw-time"></strong>
+              </div>
+            </div>
+          </div>
           <div id="board-wrap" class="board-wrap"><svg id="board" xmlns="http://www.w3.org/2000/svg" preserveAspectRatio="xMidYMin meet" role="group" aria-label="Wall canvas"></svg><div id="board-empty" class="board-empty" hidden><span>Drop JPEG, PNG, or SVG files here</span><button id="empty-import" class="small" type="button">Choose files</button></div></div>
           <footer class="canvas-status"><span id="canvas-size"></span><span id="canvas-status" role="status"></span></footer>
         </section>
-        <aside class="settings">
-          <div class="panel-head"><h2>Drawing</h2></div>
-          <label class="field">Generation mode<select id="drawing-mode"><option value="path">Path tracing (SVG only)</option><option value="outline">Outline trace</option><option value="zigzag">Horizontal zig-zag</option><option value="hatch">Horizontal hatch</option><option value="finite">Finitecurve</option><option value="cmyk">CMYK halftone</option><option value="cmyk-zigzag">CMYK zigzag</option></select></label>
+        <aside class="settings" aria-labelledby="drawing-settings-title" tabindex="0">
+          <div class="panel-head"><h2 id="drawing-settings-title">Drawing</h2></div>
+          <label class="field">Generation mode<select id="drawing-mode"><option value="path">Path tracing (SVG only)</option><option value="outline">Outline trace</option><option value="zigzag">Horizontal zig-zag</option><option value="hatch">Horizontal hatch</option><option value="finite">Finitecurve</option><option value="cmyk">CMYK halftone</option><option value="cmyk-zigzag">CMYK zigzag</option><option value="marker-palette">Marker palette</option></select></label>
+          <details id="project-markers" class="generation-settings" hidden>
+            <summary>Project markers <span id="project-marker-count" class="muted"></span></summary>
+            <div class="marker-actions"><button id="compare-markers" type="button" class="small">Compare palettes</button><button id="select-all-markers" type="button" class="small">Select all</button><button id="clear-markers" type="button" class="small">Clear</button></div>
+            <div id="project-marker-list"></div>
+          </details>
+          <p id="marker-preview-only" class="muted" hidden>Connect a controller with Marker Palette print support.</p>
           <div id="line-settings" hidden><label class="field" for="spacing">Line spacing <output id="spacing-value" aria-hidden="true"></output><input id="spacing" type="range" min="1" max="20" step="0.5" value="4"></label></div>
           <details id="generation-settings" class="generation-settings" hidden><summary>Mode settings</summary><div id="mode-fields"></div></details>
           <label class="field" for="speed">Drawing speed <output id="speed-value" aria-hidden="true"></output><input id="speed" type="range" min="300" max="2000" step="50" value="650"></label>
@@ -61,7 +88,6 @@
               <div><dt title="Distance drawn with the pen down">Draw distance</dt><dd id="draw-distance"></dd></div>
               <div><dt title="Pen-up approach, travel between strokes, and return home">Travel distance</dt><dd id="travel-distance"></dd></div>
               <div><dt>Total distance</dt><dd id="total-distance"></dd></div>
-              <div><dt title="Includes pen lifts, travel between strokes, and the return home">Estimated run time</dt><dd id="draw-time"></dd></div>
             </dl>
             <label class="field" id="ink-preview-field" hidden>Color preview<select id="ink-preview"><option value="">All passes</option></select></label>
             <div id="route-options" hidden><label class="check-field"><input id="show-travel" type="checkbox"> Show travel moves</label><p id="route-legend" class="route-legend" hidden><span class="ink-key">Pen down</span><span class="travel-key">Pen up</span></p></div>

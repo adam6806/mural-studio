@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import test from 'node:test';
-import { clipStrokes, compileDrawing, compileColorDrawing, drawingHome, drawingMeasures, estimateRunSeconds, frame, opening, orderStrokes, printTimeline, travelMoves, zoomView, drawingView } from '../drawing.mjs';
+import { artworkView, clipStrokes, compileDrawing, compileColorDrawing, drawingHome, drawingMeasures, estimateRunSeconds, frame, opening, orderStrokes, printTimeline, travelMoves, zoomView, drawingView } from '../drawing.mjs';
 import { colorSeparations } from '../artwork.mjs';
 import { server } from '../server.mjs';
 import { keyboardControls } from '../keyboard.mjs';
@@ -10,6 +10,16 @@ test('wall edits anchor each artwork to the pin midpoint and bottom limit', () =
   const item = { x: -100, bottom: 200, width: 150, ratio: 1.5 };
   assert.deepEqual(frame(item, { span: 1200, drop: 1000 }), { x: -100, y: 700, width: 150, height: 100 });
   assert.deepEqual(frame(item, { span: 1400, drop: 1100 }), { x: -100, y: 800, width: 150, height: 100 });
+});
+
+test('fitting rotated artwork respects the actual visible footprint', () => {
+  const wall = { span: 1000, drop: 1000 };
+  const item = { x: -100, bottom: 400, width: 200, ratio: 2, rotation: 90 };
+  assert.deepEqual(artworkView([item], wall), drawingView([[[-50, 450], [50, 650]]], wall.span));
+
+  // The rotated bounds overlap the opening's corner, but the image itself misses it.
+  const outside = { x: 265, bottom: 800, width: 200, ratio: 10, rotation: 45 };
+  assert.equal(artworkView([outside], wall), null);
 });
 
 test('a path escaping and reentering the opening becomes two pen-down strokes', () => {
@@ -150,6 +160,7 @@ test('color jobs require supported firmware and can test, resume, and stop a par
   let controlApi = 10;
   let sample = { state: 'idle' };
   let uploaded;
+  let nextInks = ['M', 'C'];
   const requests = [];
   const host = await listen(t, createServer(async (request, response) => {
     const url = new URL(request.url, 'http://localhost');
@@ -167,7 +178,7 @@ test('color jobs require supported firmware and can test, resume, and stop a par
       return send({ phase: 'RetractBelts' });
     }
     if (url.pathname === '/run') {
-      sample = { state: 'drawing', job: fields.get('job'), waitingForMarker: true, ink: 'M', testedAngle: -1, canStop: true };
+      sample = { state: 'drawing', job: fields.get('job'), waitingForMarker: true, ink: nextInks[0], testedAngle: -1, canStop: true };
       return send({ accepted: true });
     }
     if (url.pathname === '/printProgress') return send(sample);
@@ -183,7 +194,7 @@ test('color jobs require supported firmware and can test, resume, and stop a par
       if (fields.get('action') === 'test') sample.testedAngle = angle;
       else {
         if (angle !== sample.testedAngle) return send({}, 409);
-        sample = { ...sample, ink: 'C', testedAngle: -1 };
+        sample = { ...sample, ink: nextInks[1], testedAngle: -1 };
       }
       return send({ accepted: true }, 202);
     }
@@ -214,6 +225,29 @@ test('color jobs require supported firmware and can test, resume, and stop a par
   assert.equal((await (await api('print-progress')).json()).state, 'stopped');
   assert.equal(requests.filter(path => path === '/run').length, 1);
   assert(!requests.includes('/home'));
+
+  const palette = commands.replace('cY\n', 'c0\n').replace('cM\n', 'c1\n').replace('cC\n', 'c2\n');
+  const previousUploads = requests.filter(path => path === '/uploadCommands').length;
+  assert.equal((await api('prepare', { ...wall, commands: palette })).status, 400);
+  controlApi = 12;
+  for (const invalid of [palette.replace('c0\n', 'c1\n'), palette.replace('c1\n', 'c0\n'),
+    palette.replace('c1\n', 'cM\n'), palette.replace('c1\n', 'c01\n')]) {
+    assert.equal((await api('prepare', { ...wall, commands: invalid })).status, 400);
+  }
+  assert.equal(requests.filter(path => path === '/uploadCommands').length, previousUploads);
+  assert.equal((await api('prepare', { ...wall, commands: palette })).status, 200);
+  assert.equal(uploaded, palette);
+  nextInks = ['1', '2'];
+  assert.equal((await api('start', { job, speed: 650 })).status, 200);
+  assert.equal((await (await api('print-progress')).json()).ink, '1');
+  const custom = { job, ink: '1', angle: 67 };
+  assert.equal((await api('print-marker', { ...custom, ink: '2', resume: false })).status, 400);
+  assert.equal((await api('print-marker', { ...custom, resume: true })).status, 400);
+  assert.equal((await api('print-marker', { ...custom, resume: false })).status, 200);
+  assert.equal((await (await api('print-progress')).json()).testedAngle, 67);
+  assert.equal((await api('print-marker', { ...custom, resume: true })).status, 200);
+  assert.equal((await (await api('print-progress')).json()).ink, '2');
+  assert.equal((await api('stop-print', { job })).status, 200);
 });
 
 test('accelerated travel is passed at print start and Stop targets only the active job', async t => {
